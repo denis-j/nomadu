@@ -29,5 +29,8 @@
       "Bash(npx tsc:*)",
       "Bash(find:*)"
     ]
-  }
+  },
+  "disabledMcpjsonServers": [
+    "supabase"
+  ]
 }
