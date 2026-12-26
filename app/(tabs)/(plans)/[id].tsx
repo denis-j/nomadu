@@ -35,7 +35,7 @@ import { ACTIVITIES_UI } from '../../../lib/activityModel';
 import { balances, formatAmount, totals } from '../../../lib/expenseModel';
 import { planChipShort, statusColor } from '../../../components/accommodationForm';
 import type { LocalAccommodation } from '../../../lib/accommodations';
-import { TripReturnCard } from '../../../components/TripReturnCard';
+import { TripFacts } from '../../../components/TripFacts';
 import { TripRouteMap } from '../../../components/TripRouteMap';
 import { isPastTrip } from '../../../lib/tripPhase';
 import { DocumentsEntryCard, EntryCard } from '../../../components/JourneyDocuments';
@@ -1485,7 +1485,9 @@ export default function JourneyDetailScreen() {
       {past ? (
         <>
           <FlownMapCard route={route} headerHeight={headerHeight} onPress={openMap} />
-          <TripReturnCard legs={legs} route={route} days={past.totalDays} start={past.start} end={past.end} expenses={expenses} />
+          <View style={styles.tripFacts}>
+            <TripFacts legs={legs} route={route} expenses={expenses} />
+          </View>
         </>
       ) : (
         <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
@@ -1626,6 +1628,7 @@ export default function JourneyDetailScreen() {
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
+  tripFacts: { marginBottom: 16 },
   content: {
     paddingLeft: 16,
     paddingRight: 16,

@@ -13,7 +13,8 @@ import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { AvatarStack, avatarPeopleFromJson } from '../../../components/TravellerAvatars';
-import { GuideCard, GUIDE_CARD_WIDTH } from '../../../components/GuideCard';
+import { GuideCard } from '../../../components/GuideCard';
+import { POSTER_GAP, POSTER_WIDTH } from '../../../components/PosterCard';
 import { GUIDES } from '../../../constants/guides';
 import { useAuth } from '../../../hooks/useAuth';
 import { useJourneys } from '../../../hooks/useJourneys';
@@ -22,7 +23,7 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { parseDate, type Journey } from '../../../lib/database';
 import { daysOnTheRoad, splitJourneys } from '../../../lib/tripPhase';
 import { useJourneyMenu } from '../../../hooks/useJourneyMenu';
-import { POSTER_GAP, TripPoster, usePosterSize } from '../../../components/TripPoster';
+import { TripPoster, useWidePosterSize } from '../../../components/TripPoster';
 import { Flag } from '../../../components/Flag';
 import { listCardStyles } from '../../../components/ListCard';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -175,7 +176,7 @@ export default function JourneysScreen() {
   // Over once the last day is: those move down into the album, by themselves.
   const { ahead, past } = splitJourneys(journeys);
   const openMenu = useJourneyMenu(refresh);
-  const poster = usePosterSize();
+  const wideSize = useWidePosterSize();
 
   const openAlbum = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -240,24 +241,30 @@ export default function JourneysScreen() {
                     {t(past.length === 1 ? 'album.summaryOne' : 'album.summaryMany', { count: past.length, days: daysOnTheRoad(past) })}
                   </Text>
                 </View>
-                <Pressable onPress={openAlbum} hitSlop={12} accessibilityRole="button" style={({ pressed }) => [styles.featAll, pressed && { opacity: 0.5 }]}>
-                  <Text style={styles.featAllText}>{t('album.all')}</Text>
-                  <Ionicons name="chevron-forward" size={15} color={Colors.text} />
-                </Pressable>
+                {past.length > 1 && (
+                  <Pressable onPress={openAlbum} hitSlop={12} accessibilityRole="button" style={({ pressed }) => [styles.featAll, pressed && { opacity: 0.5 }]}>
+                    <Text style={styles.featAllText}>{t('album.all')}</Text>
+                    <Ionicons name="chevron-forward" size={15} color={Colors.text} />
+                  </Pressable>
+                )}
               </View>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={styles.bleed}
-                contentContainerStyle={styles.bleedContent}
-                decelerationRate="fast"
-                snapToInterval={poster.width + POSTER_GAP}
-                snapToAlignment="start"
-              >
-                {past.slice(0, ALBUM_ROW).map((j) => (
-                  <TripPoster key={j.id} journey={j} onLongPress={openMenu} />
-                ))}
-              </ScrollView>
+              {past.length === 1 ? (
+                <TripPoster journey={past[0]} {...wideSize} onLongPress={openMenu} />
+              ) : (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.bleed}
+                  contentContainerStyle={styles.bleedContent}
+                  decelerationRate="fast"
+                  snapToInterval={POSTER_WIDTH + POSTER_GAP}
+                  snapToAlignment="start"
+                >
+                  {past.slice(0, ALBUM_ROW).map((j) => (
+                    <TripPoster key={j.id} journey={j} onLongPress={openMenu} />
+                  ))}
+                </ScrollView>
+              )}
             </>
           )}
 
@@ -272,7 +279,7 @@ export default function JourneysScreen() {
             style={styles.bleed}
             contentContainerStyle={styles.bleedContent}
             decelerationRate="fast"
-            snapToInterval={GUIDE_CARD_WIDTH + 12}
+            snapToInterval={POSTER_WIDTH + POSTER_GAP}
             snapToAlignment="start"
           >
             {GUIDES.map((guide) => (

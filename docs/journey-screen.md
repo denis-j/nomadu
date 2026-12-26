@@ -22,7 +22,7 @@ Nothing is stored: a trip is past the day after its last one (`lib/tripPhase.ts`
 | Block | What changes |
 | --- | --- |
 | Map | `TripRouteMap` instead of the dashed plan: a plain map picture with the route drawn over it as a solid white arc and red dots. The album's posters and the landing moment use the same component. |
-| Under the map | `TripReturnCard`: the cloud card (back since, days, where, a passport stamp with the countries and dates, `TripStamp`) and three fact tiles (stops, distance as the crow flies, cost or countries). |
+| Under the map | `TripFacts`: three fact tiles (stops, distance as the crow flies, cost or countries). Dates and days stay in the title. |
 | Things to do | Hidden while empty. |
 | AI suggestions | Gone, and not asked for. |
 

@@ -17,9 +17,8 @@ const CARD_PATCHES: CloudPatch[] = [
 
 /**
  * The one headline card of a page, painted with the brand's cloud surface:
- * the days on Tracking, the days of a finished trip. The CloudBackdrop is the
- * same rendering the primary button uses, so the card belongs to the app
- * instead of to a template.
+ * the days on Tracking. The CloudBackdrop is the same rendering the
+ * primary button uses, so the card belongs to the app instead of to a template.
  */
 export function CloudCard({ children, style }: { children: React.ReactNode; style?: StyleProp<ViewStyle> }) {
   const [size, setSize] = useState({ w: 0, h: 0 });
