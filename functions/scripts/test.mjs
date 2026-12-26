@@ -17,6 +17,7 @@ const testDir = resolve(root, 'test');
 const outDir = resolve(root, 'lib/test');
 const fake = resolve(testDir, 'fakeFirestore.ts');
 const fakeStorage = resolve(testDir, 'fakeStorage.ts');
+const fakeAuth = resolve(testDir, 'fakeAuth.ts');
 const fakeAppCheck = resolve(testDir, 'fakeAppCheck.ts');
 
 const fakeFirestorePlugin = {
@@ -24,6 +25,7 @@ const fakeFirestorePlugin = {
   setup(build) {
     build.onResolve({ filter: /^firebase-admin\/firestore$/ }, () => ({ path: fake }));
     build.onResolve({ filter: /^firebase-admin\/storage$/ }, () => ({ path: fakeStorage }));
+    build.onResolve({ filter: /^firebase-admin\/auth$/ }, () => ({ path: fakeAuth }));
   },
 };
 

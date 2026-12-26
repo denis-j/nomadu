@@ -182,6 +182,15 @@ Every stop in a journey response also carries `accommodation: {status, needed, c
 
 The visa, tax and stats numbers are computed by the app's own code (`lib/visaCalculations`, `lib/taxCalculations`, `lib/stats`), bundled into the function with esbuild (`build.mjs`, Expo modules stubbed), so the agent gets the same numbers the Tracking screen shows. Country names are resolved against the bundled dataset; an unknown country is a 400, not a guess.
 
+### MCP server (ChatGPT, Claude)
+
+`mcp` (HTTP, `src/mcp.ts`) puts the agent API into ChatGPT and other MCP clients. Address: `https://nomady-dcff6.web.app/mcp`, through the rewrites in `firebase.json`; the function's own URL does not work for signing in. Submitting it as a ChatGPT plugin: `docs/chatgpt-plugin.md`.
+
+- **Tools** (`src/mcpTools.ts`): a table, one row per agent API route, run through `callApi` in `agent.ts`. A new route becomes a tool by adding a row.
+- **Sign-in** (`src/oauth.ts`, page in `src/oauthPage.ts`): OAuth 2.1 with PKCE. Clients cannot register; the accepted ones are in `CLIENTS` and are identified by the metadata document they publish.
+- **Scopes**: `nomadu.read` (always), `nomadu.plan`, `nomadu.timeline`, chosen by the user on the page.
+- **Storage**: a connection is a document in `agent_tokens` with `kind: 'oauth'`, so the app lists and removes it like a key. Codes and tokens are in `oauth_codes` and `oauth_tokens`, hashed. Set a Firestore TTL policy on `expires_at` for both.
+
 ## Working on it
 
 ```

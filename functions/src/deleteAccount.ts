@@ -42,11 +42,14 @@ export const deleteAccount = onCall(
       // Usage counters and agent tokens live outside the user document. The
       // tokens matter most: one left behind would keep authenticating an
       // agent against a uid that no longer has an owner.
-      const [usage, tokens] = await Promise.all([
+      const [usage, tokens, oauthTokens, oauthCodes] = await Promise.all([
         db.collection('ai_usage').where('uid', '==', uid).get(),
         db.collection('agent_tokens').where('uid', '==', uid).get(),
+        // Useless without the connection in agent_tokens, but they name the uid.
+        db.collection('oauth_tokens').where('uid', '==', uid).get(),
+        db.collection('oauth_codes').where('uid', '==', uid).get(),
       ]);
-      await Promise.all([...usage.docs, ...tokens.docs].map((d) => d.ref.delete()));
+      await Promise.all([...usage.docs, ...tokens.docs, ...oauthTokens.docs, ...oauthCodes.docs].map((d) => d.ref.delete()));
       // The cached Pro answer (see access.ts) is keyed by the uid as well.
       await db.collection('entitlements').doc(uid).delete();
 

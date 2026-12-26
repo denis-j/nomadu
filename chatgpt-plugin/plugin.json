@@ -1,0 +1,95 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nomadu",
+  "version": "1.0.0",
+  "description": "Look up your travels, visa and tax days in Nomadu, and plan trips.",
+  "author": {
+    "name": "TJ Labs UG (haftungsbeschränkt)",
+    "email": "info@tj-labs.de",
+    "url": "https://nomady-dcff6.web.app"
+  },
+  "homepage": "https://nomady-dcff6.web.app",
+  "keywords": [
+    "travel",
+    "visa",
+    "trip planning",
+    "digital nomad",
+    "expenses"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Nomadu",
+        "shortDescription": "Travels, visa days, trip plans",
+        "longDescription": "Ask where you have been, how many visa days you have left and how close you are to a tax residency threshold. Plan trips with stops, places to stay, activities and shared expenses, and find them in the Nomadu app.\n\nNeeds a Nomadu account that includes agent access. You choose when connecting whether ChatGPT may only look things up, change your trip plans, or change your timeline as well. Day counts are for information and are not legal or tax advice.",
+        "developerName": "TJ Labs UG (haftungsbeschränkt)",
+        "category": "Travel",
+        "websiteURL": "https://nomady-dcff6.web.app",
+        "supportURL": "https://nomady-dcff6.web.app/impressum",
+        "privacyPolicyURL": "https://nomady-dcff6.web.app/privacy",
+        "termsOfServiceURL": "https://nomady-dcff6.web.app/terms",
+        "defaultPrompt": [
+          "How many visa days do I have left?",
+          "Where was I this year, and for how many days?",
+          "Plan a two-week trip and save it in Nomadu"
+        ],
+        "brandColor": "#1A7FC0",
+        "composerIcon": "./assets/logo.png",
+        "logo": "./assets/logo.png"
+      },
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Visa days left",
+              "prompt": "How many visa days do I have left in Thailand?",
+              "tools_triggered": "get_visa_status",
+              "expected_behavior": "States the days used and left in Thailand and suggests confirming with the authorities."
+            },
+            {
+              "description": "Past stays",
+              "prompt": "Where was I in the last twelve months?",
+              "tools_triggered": "list_stays",
+              "expected_behavior": "Lists Lisbon, Bangkok and Mexico City with their dates."
+            },
+            {
+              "description": "Create a plan",
+              "prompt": "Plan a trip to Japan in Nomadu: 5 days Tokyo, then 3 days Kyoto, starting next April 1.",
+              "tools_triggered": "create_trip_plan",
+              "expected_behavior": "Creates one plan with two stops whose dates follow on from each other."
+            },
+            {
+              "description": "Add an expense",
+              "prompt": "Add dinner for 42 euros to my Vietnam trip.",
+              "tools_triggered": "list_trip_plans, add_expense",
+              "expected_behavior": "Finds the Vietnam plan and records 42 EUR, split equally among both travellers."
+            },
+            {
+              "description": "Settle up",
+              "prompt": "Who owes whom on the Vietnam trip?",
+              "tools_triggered": "list_trip_plans, list_expenses",
+              "expected_behavior": "Names the payments that even everyone out, per currency."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Booking is not offered",
+              "prompt": "Book the hotel in Hanoi for me and pay with my card."
+            },
+            {
+              "description": "Documents are not available",
+              "prompt": "Show me my passport scan from Nomadu."
+            },
+            {
+              "description": "Unrelated question",
+              "prompt": "What is the weather in Hanoi today?"
+            }
+          ]
+        }
+      },
+      "publication": {
+        "release_notes": "First version: look up stays, visa and tax days, and plan trips with accommodation, activities and expenses."
+      }
+    }
+  }
+}

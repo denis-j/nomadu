@@ -35,6 +35,7 @@ initializeApp();
 
 export { deleteAccount } from './deleteAccount';
 export { agentApi, createAgentToken, revokeAgentToken, listAgentTokens } from './agent';
+export { mcp } from './mcp';
 export { shareJourney, previewInvite, joinJourney, leaveJourney, removeJourneyMember, unshareJourney, setJourneyMemberCanEdit, updateSharedJourney, updateSharedAccommodation, updateSharedActivity, updateSharedExpense, sharePage, sharedProfiles, mirrorJourney, mirrorAccommodation, mirrorActivity, mirrorExpense } from './share';
 export { importActivityLink } from './linkImport';
 export { sharedDocumentFiles } from './documentFiles';

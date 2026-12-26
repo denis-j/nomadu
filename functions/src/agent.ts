@@ -131,7 +131,7 @@ export const AGENT_REQUESTS_PER_MINUTE = 60;
  * run up Firestore reads without end. Counted per token and minute in
  * `agent_usage` (closed to clients by the catch-all rule).
  */
-async function consumeTokenBudget(tokenId: string): Promise<void> {
+export async function consumeTokenBudget(tokenId: string): Promise<void> {
   const db = getFirestore();
   const minute = new Date().toISOString().slice(0, 16);
   const ref = db.collection('agent_usage').doc(`${tokenId.slice(0, 32)}_${minute}`);
@@ -465,7 +465,12 @@ async function handle(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const caller = await authenticate(req);
+  await route(await authenticate(req), req, res);
+}
+
+/** The routes themselves, once it is known who is asking. */
+async function route(caller: Caller, req: Request, res: Response): Promise<void> {
+  const path = req.path.replace(/\/+$/, '') || '/';
   const { uid } = caller;
   const [, v1, resource, id, ...deeper] = path.split('/');
   if (v1 !== 'v1') throw new ApiError(404, 'not-found', 'Unknown route.');
@@ -662,21 +667,53 @@ async function handle(req: Request, res: Response): Promise<void> {
   throw new ApiError(404, 'not-found', 'Unknown route.');
 }
 
+export interface ApiReply {
+  status: number;
+  body: Record<string, unknown>;
+}
+
 /**
- * One request, answered. Exported so the tests can drive the API with a
- * fake request and response, outside the Functions runtime.
+ * The same routes without HTTP, for the MCP server (mcp.ts): its tools are
+ * these endpoints under other names, so both give the same answers and check
+ * the same things. The caller has already been authenticated there.
  */
-export async function serve(req: Request, res: Response): Promise<void> {
+export async function callApi(
+  caller: Caller,
+  method: string,
+  path: string,
+  { query = {}, body = {} }: { query?: Record<string, string>; body?: Record<string, unknown> } = {},
+): Promise<ApiReply> {
+  const reply: ApiReply = { status: 500, body: {} };
+  const res = {
+    status(s: number) { reply.status = s; return res; },
+    set() { return res; },
+    json(b: Record<string, unknown>) { reply.body = b; return res; },
+  };
+  const req = { method, path: `/v1${path}`, query, body, get: () => undefined };
+  await answer(() => route(caller, req as unknown as Request, res as unknown as Response), req.path, res as unknown as Response);
+  return reply;
+}
+
+/** Runs a handler and turns what it throws into the API's error shape. */
+async function answer(run: () => Promise<void>, path: string, res: Response): Promise<void> {
   try {
-    await handle(req, res);
+    await run();
   } catch (err) {
     if (err instanceof ApiError) {
       send(res, err.status, { error: { code: err.code, message: err.message } });
       return;
     }
-    logger.error('agent api failed', { path: req.path, err: String(err) });
+    logger.error('agent api failed', { path, err: String(err) });
     send(res, 500, { error: { code: 'internal', message: 'Something went wrong on our side.' } });
   }
+}
+
+/**
+ * One request, answered. Exported so the tests can drive the API with a
+ * fake request and response, outside the Functions runtime.
+ */
+export async function serve(req: Request, res: Response): Promise<void> {
+  await answer(() => handle(req, res), req.path, res);
 }
 
 export const agentApi = onRequest({ region: REGION, memory: '512MiB', timeoutSeconds: 60, secrets: [revenueCatKey] }, serve);
