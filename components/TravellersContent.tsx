@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActionSheetIOS, Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, ActivityIndicator, Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import Animated, { type SharedValue } from 'react-native-reanimated';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -7,12 +8,14 @@ import { Avatar, avatarPeople, type AvatarPerson } from './TravellerAvatars';
 import { useTranslation } from '../contexts/LanguageContext';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
+import { useChipReveal } from '../hooks/useChipMorph';
 import { useJourneyDocuments } from '../hooks/useJourneyDocuments';
 import { deleteJourneyTraveller, getJourneyWithLegs, renameJourneyTraveller, type Journey, type JourneyTraveller } from '../lib/database';
-import { SHARE_BASE, getMemberEditors, removeMember, setMemberCanEdit } from '../lib/sharing';
+import { getMemberEditors, inviteUrl, removeMember, setMemberCanEdit, warmUpInvite } from '../lib/sharing';
 import { inviteFriends, leaveTrip, stopSharing } from '../lib/shareActions';
 import { showToast } from '../lib/toast';
 import { travellerName } from '../lib/i18n/translate';
+import { errorText } from '../lib/i18n/errorText';
 
 
 /**
@@ -22,9 +25,27 @@ import { travellerName } from '../lib/i18n/translate';
  * a face is where the owner renames or removes someone, and lets a friend
  * plan along or stops them; a small pencil marks who may.
  */
-export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId: number; onChanged: () => void; onClose: () => void }) {
+export function TravellersContent({
+  journeyId,
+  open,
+  progress,
+  onChanged,
+  onClose,
+}: {
+  journeyId: number;
+  /** Drawn before it is opened, so the chip knows its height; it writes and asks the server only once it was. */
+  open: boolean;
+  /** Of the chip around it, 0 to 1 (useChipMorph). */
+  progress: SharedValue<number>;
+  onChanged: () => void;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
-  const { travellers, owner, uid, refresh } = useJourneyDocuments(journeyId, { ensureSelf: true });
+  const [opened, setOpened] = useState(open);
+  if (open && !opened) setOpened(true);
+  const facesStyle = useChipReveal(progress, 1);
+  const actionsStyle = useChipReveal(progress, 2);
+  const { travellers, owner, uid, refresh } = useJourneyDocuments(journeyId, { ensureSelf: opened });
   const [journey, setJourney] = useState<Journey | null>(null);
   // Who may plan along, as the shared trip says. Read live, not stored: the
   // owner changes it here, and it is only ever needed while this is open.
@@ -36,13 +57,13 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
   const sharedTrip = !!journey?.share_code || !!journey?.shared_owner_uid;
 
   const loadEditors = useCallback(async () => {
-    if (!syncId || !sharedTrip) return;
+    if (!opened || !syncId || !sharedTrip) return;
     try {
       setEditors(await getMemberEditors(syncId));
     } catch {
       // Offline: no pencils, nothing else depends on it.
     }
-  }, [syncId, sharedTrip]);
+  }, [opened, syncId, sharedTrip]);
 
   const reload = useCallback(async () => {
     setJourney(await getJourneyWithLegs(journeyId));
@@ -63,7 +84,7 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
   const people = avatarPeople(travellers, uid, owner).filter((p) => !removing.has(p.key));
   const byKey = new Map(travellers.map((t) => [String(t.id), t]));
   const shared = !!journey?.share_code;
-  const url = journey?.share_code ? `${SHARE_BASE}/${journey.share_code}` : null;
+  const url = journey?.share_code ? inviteUrl(journey.share_code) : null;
 
   const copy = async (value: string, what: string) => {
     if (requireOptionalNativeModule('ExpoClipboard')) {
@@ -82,7 +103,7 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
       if (!next || next === trav.name) return;
       await renameJourneyTraveller(trav.id, next);
       reload();
-    }, 'plain-text', trav.name === 'You' ? '' : trav.name);
+    }, 'plain-text', trav.name);
   };
 
   const remove = (trav: JourneyTraveller, p: AvatarPerson) => {
@@ -114,7 +135,7 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
                 await deleteJourneyTraveller(trav.id);
               }
             } catch (err: any) {
-              showToast(err?.message ?? t('comp.couldNotRemoveNamed', { name: travellerName(p.label) }), 'error');
+              showToast(errorText(err, t('comp.couldNotRemoveNamed', { name: travellerName(p.label) })), 'error');
             }
             await reload();
             hide(false);
@@ -131,24 +152,29 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast(canEdit ? t('comp.canPlanNow', { name: travellerName(p.label) }) : t('comp.canViewNow', { name: travellerName(p.label) }));
     } catch (err: any) {
-      showToast(err?.message ?? t('comp.couldNotChange'), 'error');
+      showToast(errorText(err, t('comp.couldNotChange')), 'error');
     }
     reload();
   };
 
+  /** One's own face offers nothing: the name comes from the account. */
+  const isSelf = (p: AvatarPerson) => {
+    const trav = byKey.get(p.key);
+    return !!trav && (trav.uid ? trav.uid === uid : trav.name === 'You');
+  };
+
   const personMenu = (p: AvatarPerson) => {
     const trav = byKey.get(p.key);
-    if (!trav || !isOwner) return;
+    if (!trav || !isOwner || isSelf(p)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    const self = trav.uid === uid || (!trav.uid && trav.name === 'You');
     // Only a friend who joined through the app can be let in; a name typed
     // here has no phone to plan from.
-    const member = !self && !!trav.uid && shared;
+    const member = !!trav.uid && shared;
     const editing = member && editors.has(trav.uid!);
     const options = [
       t('comp.rename'),
       ...(member ? [editing ? t('comp.stopEditing') : t('comp.allowEditing')] : []),
-      ...(self ? [] : [t('comp.removeFromTrip')]),
+      t('comp.removeFromTrip'),
       t('common.cancel'),
     ];
     ActionSheetIOS.showActionSheetWithOptions(
@@ -156,7 +182,7 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
         title: travellerName(p.label),
         message: member ? (editing ? t('comp.canAddChange') : t('comp.canView')) : undefined,
         options,
-        destructiveButtonIndex: self ? undefined : options.length - 2,
+        destructiveButtonIndex: options.length - 2,
         cancelButtonIndex: options.length - 1,
       },
       (i) => {
@@ -169,18 +195,35 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
     );
   };
 
+  // Only the first invite takes a moment; the server is woken as this opens.
+  // One at a time: an invite while sharing is being stopped would start it again.
+  const [busy, setBusy] = useState<'invite' | 'stop' | null>(null);
+  const needsLink = isOwner && !!journey && !shared;
+  useEffect(() => {
+    if (open && needsLink) warmUpInvite();
+  }, [open, needsLink]);
   const invite = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (journey) inviteFriends(journey).then(reload);
+    if (!journey || busy) return;
+    setBusy('invite');
+    inviteFriends(journey, () => setBusy(null)).then(() => {
+      setBusy(null);
+      reload();
+    });
+  };
+  const stop = () => {
+    if (!journey || busy) return;
+    // Until the row itself is gone, not only until the server answered.
+    stopSharing(journey, () => setBusy('stop')).then(reload).finally(() => setBusy(null));
   };
 
   return (
     <View style={styles.content}>
-      <View style={styles.faces}>
+      <Animated.View style={[styles.faces, facesStyle]}>
         {people.map((p) => (
-          <Pressable key={p.key} onPress={() => personMenu(p)} disabled={!isOwner} style={({ pressed }) => [styles.person, pressed && { opacity: 0.6 }]}>
+          <Pressable key={p.key} onPress={() => personMenu(p)} disabled={!isOwner || isSelf(p)} style={({ pressed }) => [styles.person, pressed && { opacity: 0.6 }]}>
             <View>
-              <Avatar person={p} size={44} animated />
+              <Avatar person={p} size={44} animated={open} />
               {byKey.get(p.key)?.uid && editors.has(byKey.get(p.key)!.uid!) ? (
                 <View style={styles.editBadge} accessibilityLabel={t('comp.canEdit')}>
                   <Ionicons name="pencil" size={10} color="#fff" />
@@ -199,37 +242,40 @@ export function TravellersContent({ journeyId, onChanged, onClose }: { journeyId
             <Text style={[styles.name, styles.nameMuted]}>{t('comp.invite')}</Text>
           </Pressable>
         )}
-      </View>
+      </Animated.View>
 
-      <View style={styles.separator} />
+      <Animated.View style={actionsStyle}>
+        <View style={styles.separator} />
 
-      {isOwner ? (
-        <>
-          <Row icon="paper-plane-outline" title={shared ? t('comp.shareInviteLink') : t('comp.inviteFriends')} onPress={invite} last={!shared} />
-          {shared && journey?.share_code ? (
-            <>
-              <Pressable onPress={() => copy(url!, 'Link')} onLongPress={() => copy(journey.share_code!, 'Code')} style={({ pressed }) => [styles.codeRow, pressed && { opacity: 0.6 }]}>
-                <Text style={styles.codeLabel}>{t('comp.code')}</Text>
-                <Text style={styles.code} selectable>{journey.share_code}</Text>
-                <Ionicons name="copy-outline" size={15} color={Colors.textTertiary} />
-              </Pressable>
-              <Row icon="close-circle-outline" title={t('plans.stopSharing')} destructive last onPress={() => stopSharing(journey).then(reload)} />
-            </>
-          ) : null}
-        </>
-      ) : (
-        <Row icon="exit-outline" title={t('plans.leaveTrip')} destructive last onPress={() => journey && leaveTrip(journey).then(async () => { onChanged(); onClose(); })} />
-      )}
+        {isOwner ? (
+          <>
+            <Row icon="paper-plane-outline" title={shared ? t('comp.shareInviteLink') : t('comp.inviteFriends')} onPress={invite} busy={busy === 'invite'} last={!shared} />
+            {shared && journey?.share_code ? (
+              <>
+                <Pressable onPress={() => copy(url!, 'Link')} onLongPress={() => copy(journey.share_code!, 'Code')} style={({ pressed }) => [styles.codeRow, pressed && { opacity: 0.6 }]}>
+                  <Text style={styles.codeLabel}>{t('comp.code')}</Text>
+                  <Text style={styles.code} selectable>{journey.share_code}</Text>
+                  <Ionicons name="copy-outline" size={15} color={Colors.textTertiary} />
+                </Pressable>
+                <Row icon="close-circle-outline" title={t('plans.stopSharing')} destructive last onPress={stop} busy={busy === 'stop'} />
+              </>
+            ) : null}
+          </>
+        ) : (
+          <Row icon="exit-outline" title={t('plans.leaveTrip')} destructive last onPress={() => journey && leaveTrip(journey).then(async () => { onChanged(); onClose(); })} />
+        )}
+      </Animated.View>
     </View>
   );
 }
 
-function Row({ icon, title, onPress, destructive, last }: { icon: keyof typeof Ionicons.glyphMap; title: string; onPress: () => void; destructive?: boolean; last?: boolean }) {
+function Row({ icon, title, onPress, busy, destructive, last }: { icon: keyof typeof Ionicons.glyphMap; title: string; onPress: () => void; busy?: boolean; destructive?: boolean; last?: boolean }) {
   return (
     <>
       <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}>
         <Ionicons name={icon} size={18} color={destructive ? Colors.error : Colors.text} />
         <Text style={[styles.rowTitle, destructive && { color: Colors.error }]}>{title}</Text>
+        {busy && <ActivityIndicator size="small" color={Colors.textSecondary} />}
       </Pressable>
       {!last && <View style={styles.separator} />}
     </>

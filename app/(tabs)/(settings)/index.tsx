@@ -27,6 +27,7 @@ import { avatarSeed } from '../../../lib/avatarSeed';
 import { formatMoment } from '../../../lib/days';
 import { IMPRINT_URL, PRIVACY_URL, TERMS_URL, openLegal } from '../../../constants/legal';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
@@ -92,7 +93,7 @@ export default function SettingsScreen() {
               // already written for the user.
               console.error('deleteAccount error:', error);
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-              Alert.alert(t('settings.accountNotDeleted'), error?.message ?? t('settings.tryAgain'));
+              Alert.alert(t('settings.accountNotDeleted'), errorText(error, t('settings.tryAgain')));
             }
           },
         },
@@ -441,7 +442,7 @@ export default function SettingsScreen() {
                       showToast(t('settings.travelDataCleared'));
                     } catch (error: any) {
                       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-                      showToast(t('settings.failedToClear', { error: error?.message ?? error }), 'error');
+                      showToast(t('settings.failedToClear', { error: errorText(error, t('settings.tryAgain')) }), 'error');
                     } finally {
                       setIsClearing(false);
                     }

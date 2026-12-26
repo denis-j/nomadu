@@ -351,6 +351,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    // Keeps the bubbles' own order to themselves. Without it their zIndex counts
+    // for the whole screen, and they lie on top of whatever opens over it.
+    zIndex: 0,
   },
   shadowWrap: {
     backgroundColor: '#FFFFFF',

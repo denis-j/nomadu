@@ -18,6 +18,7 @@ import { pullSharedJourneysFromCloud } from '../../lib/sync';
 import { showToast } from '../../lib/toast';
 import { useTranslation } from '../../contexts/LanguageContext';
 import { FormCard, FormField } from '../../components/FormField';
+import { errorText } from '../../lib/i18n/errorText';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
@@ -68,7 +69,7 @@ export default function JoinTripScreen() {
     if (!code) return;
     previewInvite(code)
       .then(setPreview)
-      .catch((err: any) => setError(err?.message ?? t('join.inviteInvalid')));
+      .catch((err: any) => setError(errorText(err, t('join.inviteInvalid'))));
   }, [code, user, authLoading]);
 
   // Close this sheet first and push once it is gone: a page pushed while
@@ -94,7 +95,7 @@ export default function JoinTripScreen() {
       showToast(t('join.youAreOn', { title: preview.title }));
       await openTrip(joined.journey_id);
     } catch (err: any) {
-      showToast(err?.message ?? t('join.couldNotJoin'), 'error');
+      showToast(errorText(err, t('join.couldNotJoin')), 'error');
       setBusy(false);
     }
   };

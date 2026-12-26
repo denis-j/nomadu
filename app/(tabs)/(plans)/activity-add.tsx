@@ -22,6 +22,7 @@ import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   mode: 'link' | 'manual';
@@ -134,7 +135,7 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
       router.back();
       showToast(t('plans.saved'));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };
@@ -233,7 +234,7 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
       // Where the post put them, when it could; else where the page was opened from.
       setPlacement(res.activities.some((x) => x.stop_id) ? 'guess' : defaultStop);
     } catch (err: any) {
-      showToast(err?.message ?? t('activities.couldNotReadPost'), 'error');
+      showToast(errorText(err, t('activities.couldNotReadPost')), 'error');
     } finally {
       setReading(false);
     }
@@ -277,7 +278,7 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
       router.back();
       showToast(items.length === 1 ? t('plans.saved') : t('activities.countSaved', { count: items.length }));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };

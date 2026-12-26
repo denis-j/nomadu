@@ -1,4 +1,5 @@
 import { Alert } from 'react-native';
+import { translate } from './i18n/translate';
 
 /**
  * Currencies for the stay's prices, so nobody types "EUR" into a field.
@@ -41,7 +42,7 @@ export function currencyChoices(current?: string | null, suggested?: string | nu
 
 /** Ask for a code the menu does not list. `onPick` gets three upper-case letters or nothing. */
 export function promptCurrency(onPick: (code: string) => void): void {
-  Alert.prompt('Currency', 'The three-letter code, like CZK', (text) => {
+  Alert.prompt(translate('currency.title'), translate('currency.hint'), (text) => {
     const code = (text ?? '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
     if (code.length === 3) onPick(code);
   }, 'plain-text', undefined, 'default');

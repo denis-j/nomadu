@@ -19,6 +19,7 @@ import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/dat
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = { id: string; journeyId: string; readOnly?: string };
 
@@ -64,7 +65,7 @@ export default function ActivitySheet() {
       setA(await work());
       if (toast) showToast(toast);
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
     }
   };
 

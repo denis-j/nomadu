@@ -21,6 +21,7 @@ import { receiptImageUri, removeReceipt } from '../../../lib/receipts';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = { id: string; journeyId: string; readOnly?: string };
 
@@ -70,7 +71,7 @@ export default function ExpenseSheet() {
       setE(await updateExpense(e.id, {}, id === NO_STOP ? null : id));
       showToast(t('expenses.moved'));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
     }
   };
 
@@ -90,7 +91,7 @@ export default function ExpenseSheet() {
             await deleteExpense(e.id);
             if (receipt) await removeReceipt(receipt, e.journey_id);
           } catch (err: any) {
-            showToast(err?.message ?? t('expenses.couldNotDelete'), 'error');
+            showToast(errorText(err, t('expenses.couldNotDelete')), 'error');
             return;
           }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);

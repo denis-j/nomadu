@@ -1,6 +1,6 @@
 import React, { Children, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Animated, {
-  Easing, interpolate,
+  Extrapolation, interpolate,
   useSharedValue, useAnimatedStyle,
   withTiming, withSpring,
   FadeIn, FadeOut,
@@ -42,6 +42,9 @@ import { DocumentsEntryCard, EntryCard } from '../../../components/JourneyDocume
 import { GlassDisc } from '../../../components/GlassDisc';
 import { AvatarStack, avatarPeople, avatarStackWidth, type AvatarPerson } from '../../../components/TravellerAvatars';
 import { TravellersContent } from '../../../components/TravellersContent';
+import { CHIP_OPEN, useChipMorph } from '../../../hooks/useChipMorph';
+import { renameTrip } from '../../../lib/renameTrip';
+import { warmUpInvite } from '../../../lib/sharing';
 import { useAuth } from '../../../hooks/useAuth';
 import { EmptyState } from '../../../components/EmptyState';
 import { Colors } from '../../../constants/colors';
@@ -52,7 +55,6 @@ import {
   getAllTripsRaw,
   getJourneyWithLegs,
   reorderJourneyLegs,
-  updateJourneyTitle,
 } from '../../../lib/database';
 import { deleteJourneyWithDocuments } from '../../../lib/documents';
 import { inviteFriends, leaveTrip, stopSharing } from '../../../lib/shareActions';
@@ -406,14 +408,13 @@ function FlownMapCard({ route, headerHeight, onPress }: { route: { latitude: num
 const BAR_H = 44;
 /** The faces inside the closed chip. */
 const FACE = 22;
-const MORPH_OPEN = { duration: 400, easing: Easing.bezier(0.4, 0, 0.2, 1) };
-const MORPH_CLOSE = { duration: 400, easing: Easing.bezier(0.4, 0, 0.2, 1) };
 
 /**
  * The header title as the Map tab's glass chip, and like the Map tab's chip
  * it morphs: a tap and the capsule widens and grows downward into the
  * travellers panel, the title row staying where it is at the top, the
- * faces and the invite fading in underneath. Same 400ms curve as the map.
+ * faces and the invite fading in underneath. The movement itself is shared
+ * with the map (useChipMorph).
  *
  * Lives in the screen rather than the native header, because a header title
  * cannot grow past the bar; the bar's back and add buttons are drawn here
@@ -453,9 +454,17 @@ function TripMorphChip({
   const { t } = useTranslation();
   const span = tripSpan(legs, t);
   const [chipWidth, setChipWidth] = useState(0);
-  const [panelHeight, setPanelHeight] = useState(0);
-  const progress = useSharedValue(0);
-  const [mounted, setMounted] = useState(false);
+  const { progress, pressStyle, onPressIn, onPressOut } = useChipMorph(open);
+  // The panel is laid out before the first tap, a moment after the page has
+  // come in: loaded on opening, its height arrived in the middle of the
+  // move and the chip jumped.
+  const panelHeight = useSharedValue(0);
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (!ready || mounted) return;
+    const timer = setTimeout(() => setMounted(true), open ? 0 : 500);
+    return () => clearTimeout(timer);
+  }, [ready, mounted, open]);
 
   // The faces sit on the right edge; the text gets the same room on both
   // sides, so it is centred in the capsule and not in what the faces leave.
@@ -474,27 +483,19 @@ function TripMorphChip({
     setChipWidth(0);
   }, [contentKey, open]);
 
-  useEffect(() => {
-    if (open) setMounted(true);
-    progress.value = withTiming(open ? 1 : 0, open ? MORPH_OPEN : MORPH_CLOSE);
-  }, [open, progress]);
-
   const containerStyle = useAnimatedStyle(() => ({
-    width: chipWidth > 0 ? interpolate(progress.value, [0, 1], [chipWidth, maxWidth.open]) : undefined,
-    height: panelHeight > 0 ? interpolate(progress.value, [0, 1], [BAR_H, BAR_H + panelHeight]) : BAR_H,
-    borderRadius: interpolate(progress.value, [0, 1], [BAR_H / 2, 26]),
-  }));
-  const panelStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0.4, 1], [0, 1]),
+    width: chipWidth > 0 ? interpolate(progress.value, [0, 1], [chipWidth, maxWidth.open], Extrapolation.CLAMP) : undefined,
+    height: BAR_H + progress.value * panelHeight.value,
+    borderRadius: interpolate(progress.value, [0, 1], [BAR_H / 2, 26], Extrapolation.CLAMP),
   }));
   // The small faces hand over to the big ones below as the chip opens.
   const miniFacesStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0, 0.3], [1, 0]),
+    opacity: interpolate(progress.value, [0, 0.3], [1, 0], Extrapolation.CLAMP),
   }));
 
   return (
     <Animated.View
-      style={[styles.morph, !hasGlass && styles.titleChipFallback, containerStyle]}
+      style={[styles.morph, !hasGlass && styles.titleChipFallback, containerStyle, pressStyle]}
       onLayout={(e) => {
         // The capsule's natural width, measured once with the text in it.
         if (ready && chipWidth === 0) {
@@ -506,6 +507,8 @@ function TripMorphChip({
       {hasGlass && <GlassView glassEffectStyle="regular" style={StyleSheet.absoluteFill} />}
       <Pressable
         onPress={onToggle}
+        onPressIn={onPressIn}
+        onPressOut={onPressOut}
         onLongPress={onLongPress}
         delayLongPress={350}
         accessibilityRole="header"
@@ -528,12 +531,22 @@ function TripMorphChip({
           </>
         )}
       </Pressable>
-      {/* Mounted on the first opening and kept, measured in the flow below the
-          row; the container's animated height reveals it. */}
+      {/* Out of the flow, so it never counts into the capsule's own width; the
+          container's animated height reveals it. */}
       {mounted && (
-        <Animated.View style={[{ width: maxWidth.open }, panelStyle]} onLayout={(e) => setPanelHeight(e.nativeEvent.layout.height)} pointerEvents={open ? 'auto' : 'none'}>
-          <TravellersContent journeyId={journeyId} onChanged={onChanged} onClose={onToggle} />
-        </Animated.View>
+        <View
+          style={[styles.morphPanel, { width: maxWidth.open, marginLeft: -maxWidth.open / 2 }]}
+          onLayout={(e) => {
+            // While open (someone was removed, the trip got shared) the card follows.
+            const h = e.nativeEvent.layout.height;
+            panelHeight.value = open ? withTiming(h, CHIP_OPEN) : h;
+          }}
+          pointerEvents={open ? 'auto' : 'none'}
+          accessibilityElementsHidden={!open}
+          importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+        >
+          <TravellersContent journeyId={journeyId} open={open} progress={progress} onChanged={onChanged} onClose={onToggle} />
+        </View>
       )}
     </Animated.View>
   );
@@ -1346,12 +1359,7 @@ export default function JourneyDetailScreen() {
         { title: journey.title, options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1 },
         async (i) => {
           if (options[i] === t('trip.rename')) {
-            Alert.prompt(t('trip.renameTrip'), undefined, async (name) => {
-              const next = (name ?? '').trim();
-              if (!next || next === journey.title) return;
-              await updateJourneyTitle(journeyId, next);
-              refresh();
-            }, 'plain-text', journey.title);
+            renameTrip(journey, refresh);
           } else if (options[i] === t('plans.leaveTrip')) {
             await leaveTrip(journey);
             if (!(await getJourneyWithLegs(journeyId))) router.back();
@@ -1361,6 +1369,7 @@ export default function JourneyDetailScreen() {
       return;
     }
     const shared = !!journey.share_code;
+    if (!shared) warmUpInvite();
     const options = [t('plans.inviteFriends'), ...(shared ? [t('plans.stopSharing')] : []), t('trip.rename'), t('plans.deleteTrip'), t('common.cancel')];
     ActionSheetIOS.showActionSheetWithOptions(
       { title: journey.title, options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1 },
@@ -1371,12 +1380,7 @@ export default function JourneyDetailScreen() {
         } else if (shared && i === 1) {
           stopSharing(journey).then(refresh);
         } else if (i === rename) {
-          Alert.prompt(t('trip.renameTrip'), undefined, async (name) => {
-            const next = (name ?? '').trim();
-            if (!next || next === journey.title) return;
-            await updateJourneyTitle(journeyId, next);
-            refresh();
-          }, 'plain-text', journey.title);
+          renameTrip(journey, refresh);
         } else if (i === rename + 1) {
           Alert.alert(t('plans.deleteTripTitle'), t('plans.deleteTripBody'), [
             { text: t('common.cancel'), style: 'cancel' },
@@ -1934,6 +1938,7 @@ const styles = StyleSheet.create({
     borderCurve: 'continuous',
     alignItems: 'center',
   },
+  morphPanel: { position: 'absolute', top: BAR_H, left: '50%' },
   // ─── Title chip (same material as the Map tab's chip) ───
   titleChip: {
     alignItems: 'center',

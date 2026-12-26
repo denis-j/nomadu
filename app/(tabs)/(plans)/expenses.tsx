@@ -26,6 +26,7 @@ import { track } from '../../../lib/analytics';
 import { FormCard, FormField } from '../../../components/FormField';
 import { EmptyState } from '../../../components/EmptyState';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   journeyId: string;
@@ -135,7 +136,7 @@ export default function ExpensesScreen() {
       showToast(t('expenses.amountAdded', { amount: formatAmount(parsed.amount), currency: parsed.currency }));
       await refresh();
     } catch (err: any) {
-      showToast(err?.message ?? t('expenses.couldNotAdd'), 'error');
+      showToast(errorText(err, t('expenses.couldNotAdd')), 'error');
     } finally {
       setBusy(false);
     }
@@ -149,7 +150,7 @@ export default function ExpensesScreen() {
       setPendingReceipt(picked);
       openForm({ receipt: '1' });
     } catch (err: any) {
-      showToast(err?.message ?? t('expenses.couldNotOpenCamera'), 'error');
+      showToast(errorText(err, t('expenses.couldNotOpenCamera')), 'error');
     }
   }, [openForm]);
 

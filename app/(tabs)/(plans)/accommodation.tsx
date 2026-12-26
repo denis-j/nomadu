@@ -39,6 +39,7 @@ import { toYmd, formatDayRange } from '../../../lib/days';
 import { cityCoords, forwardGeocode } from '../../../lib/geocoding';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
@@ -230,7 +231,7 @@ export default function AccommodationScreen() {
       setPlan(await work());
       if (toast) showToast(toast);
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
     }
   }, [plan, setPlan, journeySyncId, stopSyncId, stop]);
 

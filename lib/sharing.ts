@@ -56,6 +56,21 @@ export async function shareJourney(journey: ShareableJourney): Promise<{ code: s
   return res.data;
 }
 
+/** The link a trip already has. The code is kept current by the live sync. */
+export const inviteUrl = (code: string): string => `${SHARE_BASE}/${code}`;
+
+let warmedAt = 0;
+/**
+ * Wake the server before the invite button is pressed: after a pause it needs
+ * a few seconds to start, and the first invite waited for that. The call
+ * names no trip, so the server turns it down and nothing is shared.
+ */
+export function warmUpInvite(): void {
+  if (Date.now() - warmedAt < 5 * 60_000) return;
+  warmedAt = Date.now();
+  call<Record<string, never>, unknown>('shareJourney')({}).catch(() => {});
+}
+
 export async function previewInvite(code: string): Promise<InvitePreview> {
   return (await call<{ code: string }, InvitePreview>('previewInvite')({ code })).data;
 }

@@ -32,6 +32,7 @@ import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { travellerName } from '../../../lib/i18n/translate';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   journeyId: string;
@@ -166,7 +167,7 @@ function Form({
           setKindTouched(true);
         }
       })
-      .catch((err: any) => { if (!cancelled) showToast(err?.message ?? t('expenses.couldNotReadReceipt'), 'error'); })
+      .catch((err: any) => { if (!cancelled) showToast(errorText(err, t('expenses.couldNotReadReceipt')), 'error'); })
       .finally(() => { if (!cancelled) setReading(false); });
     return () => { cancelled = true; };
     // once, for the picture that came with the form
@@ -201,7 +202,7 @@ function Form({
         setDropReceipt(false);
       }
     } catch (err: any) {
-      showToast(err?.message ?? t('expenses.couldNotOpenCamera'), 'error');
+      showToast(errorText(err, t('expenses.couldNotOpenCamera')), 'error');
     }
   };
 
@@ -242,7 +243,7 @@ function Form({
       nav.goBack();
       showToast(t('plans.saved'));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };

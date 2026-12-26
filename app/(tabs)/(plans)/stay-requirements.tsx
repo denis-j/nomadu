@@ -15,6 +15,7 @@ import { currencyForCountry } from '../../../lib/currencies';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { HeaderAction } from '../../../components/HeaderAction';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   stopSyncId: string;
@@ -80,7 +81,7 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
       nav.goBack();
       showToast(t('plans.saved'));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };

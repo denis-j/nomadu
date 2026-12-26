@@ -15,6 +15,7 @@ import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
 import { formatDayRange } from '../../../lib/days';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   stopSyncId: string;
@@ -67,7 +68,7 @@ export default function StayOptionSheet() {
       setPlan(await work());
       if (toast) showToast(toast);
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
     }
   };
 
@@ -91,7 +92,7 @@ export default function StayOptionSheet() {
             router.back();
             showToast(t('stayOption.placeRemoved'));
           } catch (err: any) {
-            showToast(err?.message ?? t('stayOption.couldNotRemove'), 'error');
+            showToast(errorText(err, t('stayOption.couldNotRemove')), 'error');
           }
         },
       },

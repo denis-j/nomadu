@@ -4,15 +4,13 @@ import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import { AppState, Dimensions, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
-  Easing,
   Extrapolation,
   interpolate,
   useAnimatedStyle,
-  useSharedValue,
-  withTiming,
 } from 'react-native-reanimated';
 import RNMapView, { PROVIDER_DEFAULT } from 'react-native-maps';
 import { MapView } from '../../../components/MapView';
+import { useChipMorph, useChipReveal } from '../../../hooks/useChipMorph';
 import { useTrips } from '../../../hooks/useTrips';
 import { useVisaTracker } from '../../../hooks/useVisaTracker';
 import { useTaxTracker } from '../../../hooks/useTaxTracker';
@@ -38,12 +36,6 @@ const chipGlassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 const DIVIDER = 'rgba(11, 37, 65, 0.14)';
 /** The chip's side padding, also what its width is measured with. */
 const CHIP_PAD_H = 18;
-// Open on a curve that pulls hard and settles softly, the feel of the
-// system's morphing pieces; close quicker. Both ran 400 ms on one curve
-// before, which read as mechanical. A clamped spring was tried: it crept on
-// for 300 ms after the move looked done and then snapped into place.
-const OPEN_TIMING = { duration: 440, easing: Easing.bezier(0.2, 0.9, 0.25, 1) };
-const CLOSE_TIMING = { duration: 260, easing: Easing.out(Easing.cubic) };
 const CLAMP = Extrapolation.CLAMP;
 
 function StatItem({ value, label }: { value: string; label: string }) {
@@ -82,7 +74,9 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
   const [chipWidth, setChipWidth] = useState(0);
   const [rowHeight, setRowHeight] = useState(0);
   const [statsHeight, setStatsHeight] = useState(0);
-  const progress = useSharedValue(0);
+  // Moves whenever the screen opens or closes it (the chip itself, or a tap
+  // on the map behind it).
+  const { progress, pressStyle, onPressIn, onPressOut } = useChipMorph(open);
 
   const totalDaysInCity = trips
     .filter((t) => t.city === currentTrip.city && t.country_code === currentTrip.country_code)
@@ -106,16 +100,6 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
 
   // Find tax status for current country
   const taxStatus = taxStatuses.find((t) => t.countryCode === currentTrip.country_code) ?? null;
-
-  // Animate whenever the screen opens or closes it (the chip itself, or a
-  // tap on the map behind it).
-  useEffect(() => {
-    progress.value = withTiming(open ? 1 : 0, open ? OPEN_TIMING : CLOSE_TIMING);
-  }, [open, progress]);
-
-  // A little give under the finger, back on release without any bounce.
-  const press = useSharedValue(1);
-  const pressStyle = useAnimatedStyle(() => ({ transform: [{ scale: press.value }] }));
 
   const handlePress = () => {
     Haptics.impactAsync(open ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium);
@@ -160,22 +144,14 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
     overflow: 'hidden',
   }));
 
-  // The two rows come in after the card has made room, sliding down a few
-  // points as they fade, the second a beat after the first.
-  const rowOneStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0.35, 0.85], [0, 1], CLAMP),
-    transform: [{ translateY: interpolate(progress.value, [0.35, 1], [-6, 0], CLAMP) }],
-  }));
-  const rowTwoStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(progress.value, [0.5, 1], [0, 1], CLAMP),
-    transform: [{ translateY: interpolate(progress.value, [0.5, 1], [-6, 0], CLAMP) }],
-  }));
+  const rowOneStyle = useChipReveal(progress, 1);
+  const rowTwoStyle = useChipReveal(progress, 2);
 
   return (
     <Pressable
       onPress={handlePress}
-      onPressIn={() => { press.value = withTiming(0.97, { duration: 90 }); }}
-      onPressOut={() => { press.value = withTiming(1, { duration: 160, easing: Easing.out(Easing.cubic) }); }}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
     >
       <Animated.View style={[styles.morphContainer, containerStyle, pressStyle]}>
         {/* Glass / fallback background */}

@@ -12,6 +12,7 @@ import { Colors } from '../../constants/colors';
 import { track } from '../../lib/analytics';
 import { useTranslation } from '../../contexts/LanguageContext';
 import { FontSize } from '../../constants/typography';
+import { errorText } from '../../lib/i18n/errorText';
 
 export default function OnboardingPaywallScreen() {
   const router = useRouter();
@@ -98,7 +99,7 @@ function AccountButton() {
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             } catch (error: any) {
               Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-              Alert.alert(t('onboarding.paywall.notDeletedTitle'), error?.message ?? t('onboarding.paywall.tryAgain'));
+              Alert.alert(t('onboarding.paywall.notDeletedTitle'), errorText(error, t('onboarding.paywall.tryAgain')));
             }
           },
         },

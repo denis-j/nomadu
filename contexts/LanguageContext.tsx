@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import * as Localization from 'expo-localization';
 import React, {
   createContext,
   useCallback,
@@ -16,8 +15,7 @@ import {
 } from '../lib/i18n/translations';
 import { localizedCountryName } from '../lib/i18n/country';
 import { setActiveLanguage } from '../lib/i18n/locale';
-
-const LANGUAGE_STORAGE_KEY = '@app_language';
+import { LANGUAGE_STORAGE_KEY, deviceLanguage, pickedLanguage } from '../lib/i18n/stored';
 
 /** Values interpolated into a translation string via `{name}` placeholders. */
 type TParams = Record<string, string | number>;
@@ -35,14 +33,6 @@ interface LanguageContextValue {
   t: (key: string, params?: TParams) => string;
   /** Localise a (data-stored, English) country name to the active language. */
   countryName: (name: string | null | undefined) => string;
-}
-
-/** The device language if we support it, otherwise English. */
-function deviceLanguage(): Language {
-  const code = Localization.getLocales()[0]?.languageCode?.toLowerCase();
-  return (SUPPORTED_LANGUAGES as readonly string[]).includes(code ?? '')
-    ? (code as Language)
-    : 'en';
 }
 
 /** Resolve a dot path (`a.b.c`) inside a nested object. */
@@ -74,9 +64,9 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
-        const stored = await AsyncStorage.getItem(LANGUAGE_STORAGE_KEY);
-        if (!cancelled && stored && (SUPPORTED_LANGUAGES as readonly string[]).includes(stored)) {
-          setLanguageState(stored as Language);
+        const stored = await pickedLanguage();
+        if (!cancelled && stored) {
+          setLanguageState(stored);
           setIsExplicit(true);
         }
       } finally {

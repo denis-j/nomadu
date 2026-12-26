@@ -13,6 +13,7 @@ import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { HeaderAction } from '../../../components/HeaderAction';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   stopSyncId: string;
@@ -94,7 +95,7 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
       nav.goBack();
       showToast(existing ? t('plans.saved') : t('plans.placeAdded'));
     } catch (err: any) {
-      showToast(err?.message ?? t('plans.couldNotSave'), 'error');
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };

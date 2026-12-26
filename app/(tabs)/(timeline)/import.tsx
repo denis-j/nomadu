@@ -29,6 +29,7 @@ import {
 import { track } from '../../../lib/analytics';
 import { EmptyState } from '../../../components/EmptyState';
 import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 
 const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
@@ -163,7 +164,7 @@ export default function ImportScreen() {
       }, 600);
     } catch (err: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      showToast(t('comp.importFailed', { msg: err?.message ?? String(err) }), 'error');
+      showToast(t('comp.importFailed', { msg: errorText(err, t('settings.tryAgain')) }), 'error');
       if (!cancelledRef.current) setStep('review');
     }
   }, [candidates, router]);

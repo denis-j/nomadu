@@ -14,6 +14,7 @@ import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { FormField } from '../../../components/FormField';
 import { HeaderAction } from '../../../components/HeaderAction';
+import { errorText } from '../../../lib/i18n/errorText';
 
 const NAME_SUGGESTIONS = ['Hermes', 'Claude', 'ChatGPT'];
 
@@ -45,7 +46,7 @@ export default function ConnectAgentSheet() {
       setReady({ token: res.data.token, label: res.data.label, editTimeline: res.data.edit_timeline });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err: any) {
-      showToast(err?.message ?? t('agent.couldNotConnect'), 'error');
+      showToast(errorText(err, t('agent.couldNotConnect')), 'error');
     } finally {
       setBusy(false);
     }

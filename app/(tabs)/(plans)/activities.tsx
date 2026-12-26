@@ -24,6 +24,7 @@ import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { EmptyState } from '../../../components/EmptyState';
 import { formatDayRange } from '../../../lib/days';
+import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
   /** The journey's local id, for its stops. */
@@ -324,7 +325,7 @@ function Ideas({ leg, existing, journeySyncId, onAdded }: { leg: JourneyLeg; exi
       setItems((prev) => (prev ?? []).filter((x) => x !== s));
       await onAdded();
     } catch (err: any) {
-      showToast(err?.message ?? t('activities.couldNotAdd'), 'error');
+      showToast(errorText(err, t('activities.couldNotAdd')), 'error');
     } finally {
       setAdding(null);
     }

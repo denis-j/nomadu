@@ -30,6 +30,10 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { countryCodeToFlag } from './geocoding';
+import { inCountry, localizedCountryName } from './i18n/country';
+import { deviceLanguage, storedLanguage } from './i18n/stored';
+import { translateIn } from './i18n/translate';
+import { getCountryName } from '../utils/geography';
 import type { VisaStatus } from './visaCalculations';
 import type { TaxStatus } from './taxCalculations';
 import { hasNoExpiry, type UserVisa } from './userVisas';
@@ -48,7 +52,7 @@ Notifications.setNotificationHandler({
 // Android requires a channel for Android 8+. Set up once on import.
 if (Platform.OS === 'android') {
   Notifications.setNotificationChannelAsync('default', {
-    name: 'General',
+    name: translateIn(deviceLanguage(), 'notif.channel'),
     importance: Notifications.AndroidImportance.DEFAULT,
     // No `sound`: the channel then plays the phone's standard sound. On
     // Android `sound` names a bundled file, and there is none called
@@ -94,11 +98,12 @@ export async function fireArrivalIfNew(
   // a duplicate before we get to mark the dedup key.
   await AsyncStorage.setItem(LAST_ARRIVAL_KEY, key);
 
+  const language = await storedLanguage();
   const flag = countryCodeToFlag(countryCode);
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: `Welcome to ${city}! ${flag}`,
-      body: `You've arrived in ${country}. Have a great stay!`,
+      title: translateIn(language, 'notif.arrivalTitle', { city, flag }),
+      body: translateIn(language, 'notif.arrivalBody', { place: inCountry(country, language) }),
       sound: true,
       data: { type: 'arrival', countryCode, city },
     },
@@ -154,6 +159,8 @@ export async function runUsageThresholdCheck(
   taxStatuses: TaxStatus[],
 ): Promise<void> {
   if (!(await checkNotificationPermissions())) return;
+  const language = await storedLanguage();
+  const say = (key: string, params?: Record<string, string | number>) => translateIn(language, `notif.${key}`, params);
 
   for (const visa of visaStatuses) {
     // visa_needed and expired states have no day count → no usage threshold.
@@ -173,12 +180,13 @@ export async function runUsageThresholdCheck(
       const exceeded = threshold === 100;
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: exceeded
-            ? `Visa overstay: ${visa.destination} ${visa.flag}`
-            : `Visa ${threshold >= 90 ? 'warning' : 'heads-up'}: ${visa.destination} ${visa.flag}`,
+          title: say(exceeded ? 'visaOverTitle' : threshold >= 90 ? 'visaWarnTitle' : 'visaSoonTitle', {
+            country: localizedCountryName(visa.destination, language),
+            flag: visa.flag,
+          }),
           body: exceeded
-            ? `You've used all ${visa.daysAllowed} allowed days. Leave as soon as possible.`
-            : `${visa.daysRemaining}d left of ${visa.daysAllowed}d.${threshold >= 90 ? ' Plan your exit soon.' : ''}`,
+            ? say('visaOverBody', { n: visa.daysAllowed })
+            : say('visaLeftBody', { left: visa.daysRemaining, n: visa.daysAllowed }) + (threshold >= 90 ? ` ${say('visaPlanExit')}` : ''),
           sound: true,
           data: { type: 'visa-threshold', code: visa.destinationCode, threshold },
         },
@@ -200,12 +208,10 @@ export async function runUsageThresholdCheck(
       const isResident = threshold === 100;
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: isResident
-            ? `Tax residency reached: ${tax.country} ${tax.flag}`
-            : `Tax residency alert: ${tax.country} ${tax.flag}`,
+          title: say(isResident ? 'taxOverTitle' : 'taxSoonTitle', { country: localizedCountryName(tax.country, language), flag: tax.flag }),
           body: isResident
-            ? `You've hit ${tax.thresholdDays} days in ${tax.country}. You may now be considered a tax resident. Consult a tax advisor.`
-            : `${tax.daysPresent} of ${tax.thresholdDays} days used (${Math.round(tax.percentUsed)}%).${threshold >= 90 ? ' Consider leaving soon.' : ''}`,
+            ? say('taxOverBody', { n: tax.thresholdDays, place: inCountry(tax.country, language) })
+            : say('taxUsedBody', { used: tax.daysPresent, n: tax.thresholdDays, percent: Math.round(tax.percentUsed) }) + (threshold >= 90 ? ` ${say('taxLeave')}` : ''),
           sound: true,
           data: { type: 'tax-threshold', code: tax.countryCode, threshold },
         },
@@ -296,6 +302,8 @@ export async function rescheduleVisaExpiryReminders(
 
   candidates.sort((a, b) => a.trigger.getTime() - b.trigger.getTime());
 
+  const language = await storedLanguage();
+  const say = (key: string, params?: Record<string, string | number>) => translateIn(language, `notif.${key}`, params);
   for (const { trigger, visa, daysBefore } of candidates.slice(0, MAX_EXPIRY_REMINDERS)) {
     const flag = countryCodeToFlag(visa.country_code);
     const isLast = daysBefore === 1;
@@ -303,12 +311,12 @@ export async function rescheduleVisaExpiryReminders(
     await Notifications.scheduleNotificationAsync({
       identifier: expiryIdentifier(visa.id, daysBefore),
       content: {
-        title: isLast
-          ? `Visa expires tomorrow: ${visa.label} ${flag}`
-          : `Visa expires in ${daysBefore} days: ${visa.label} ${flag}`,
-        body: isLast
-          ? `${visa.label} for ${visa.country_code} expires on ${visa.valid_to}. Make sure you've left or renewed.`
-          : `${visa.label} for ${visa.country_code} expires on ${visa.valid_to}.`,
+        title: isLast ? say('expiryTomorrow', { label: visa.label, flag }) : say('expiryDays', { n: daysBefore, label: visa.label, flag }),
+        body: say('expiryBody', {
+          label: visa.label,
+          country: localizedCountryName(getCountryName(visa.country_code) ?? visa.country_code, language),
+          date: parseExpiryDate(visa.valid_to).toLocaleDateString(language === 'de' ? 'de-DE' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' }),
+        }) + (isLast ? ` ${say('expiryRenew')}` : ''),
         sound: true,
         data: { type: 'visa-expiry', userVisaId: visa.id, daysBefore },
       },
