@@ -2,25 +2,243 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nomadu</title>
-<meta name="description" content="Nomadu tracks your days per country, your visa allowances and your tax days.">
-<link rel="stylesheet" href="/legal.css">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nomadu: Schengen 90/180 and 183-day tax day tracker for iPhone</title>
+<meta name="description" content="Nomadu logs which country you're in on its own and shows how many Schengen, visa and tax days you have left. For digital nomads and long-term travelers. Free 14-day trial.">
+<link rel="canonical" href="https://nomady-dcff6.web.app/">
+<meta name="theme-color" content="#5ec8ff">
+<link rel="icon" href="/img/icon.webp" type="image/webp">
+<link rel="apple-touch-icon" href="/img/apple-touch-icon.png">
+<!-- Smart App Banner in Safari on iPhone. Put the real App Store ID in, then uncomment. -->
+<!-- <meta name="apple-itunes-app" content="app-id=APP_STORE_ID"> -->
+<meta property="og:type" content="website">
+<meta property="og:title" content="Nomadu: your days abroad, counted">
+<meta property="og:description" content="Schengen days, visa-free stays and the 183-day tax line, tracked while you travel.">
+<meta property="og:image" content="https://nomady-dcff6.web.app/img/og.jpg">
+<meta property="og:url" content="https://nomady-dcff6.web.app/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="image" href="/img/wordmark.webp">
+<link rel="stylesheet" href="/landing.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "MobileApplication",
+  "name": "Nomadu",
+  "operatingSystem": "iOS",
+  "applicationCategory": "TravelApplication",
+  "description": "Tracks your days per country, your Schengen 90/180 allowance, visa-free stays and days toward tax residency.",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD", "description": "14-day free trial on the yearly plan" }
+}
+</script>
 </head>
 <body>
-<main>
-  <header>
-    <span class="brand">Nomadu</span>
-    <h1>Your days per country, visa allowances and tax days, tracked for you.</h1>
-  </header>
-  <p>Nomadu is an iPhone app for people who live on the move.</p>
-  <footer>
-    <a href="/terms">Terms of Use</a>
-    <span aria-hidden="true">·</span>
-    <a href="/privacy">Privacy Policy</a>
-    <span aria-hidden="true">·</span>
-    <a href="/impressum" rel="nofollow">Legal Notice</a>
-  </footer>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="/img/icon.webp" alt="" width="34" height="34">Nomadu</a>
+    <a class="btn store" href="https://apps.apple.com/app/idAPP_STORE_ID" data-cta="nav">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.96.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.16.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74 1.38 0 1.78.74 2.99.72 1.24-.02 2.02-1.12 2.77-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.4-.92-2.42-3.65zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.09 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+      <span>Get <span class="long">the app</span></span>
+    </a>
+  </div>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="cloud c1"></div><div class="cloud c2"></div><div class="cloud c3"></div><div class="cloud c4"></div>
+    <div class="wrap">
+      <img class="wordmark" src="/img/wordmark.webp" alt="Nomadu" width="1100" height="230">
+      <h1>Your days abroad, <mark>counted.</mark></h1>
+      <p class="sub">Nomadu logs which country you're in on its own and shows how many Schengen, visa and tax days you have left.</p>
+      <a class="btn store" href="https://apps.apple.com/app/idAPP_STORE_ID" data-cta="hero">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.96.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.16.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74 1.38 0 1.78.74 2.99.72 1.24-.02 2.02-1.12 2.77-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.4-.92-2.42-3.65zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.09 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+        Download on the App Store
+      </a>
+      <p class="cta-note">Free for 14 days on the yearly plan. iPhone only.</p>
+      <div class="phones">
+        <div class="phone side left"><img src="/img/tracking.webp" alt="Tracking screen: 251 days away from home in 2026, 9 countries, 11 cities" width="600" height="1304" loading="lazy"></div>
+        <div class="phone center"><img src="/img/visa.webp" alt="Visa screen: Schengen Area, 68 of 90 days used, 22 days left" width="600" height="1304"></div>
+        <div class="phone side right"><img src="/img/tax.webp" alt="Tax residence screen: days present per country against the 183-day line" width="600" height="1304" loading="lazy"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="first center">
+    <div class="wrap reveal">
+      <p class="eyebrow">Sound familiar?</p>
+      <h2>Counting days in a spreadsheet is no way to travel.</h2>
+      <p class="lead">One miscount can mean an overstay stamp, a fine, or a tax bill in a country you only meant to visit.</p>
+      <div class="pains">
+        <div class="pain"><div class="num">90/180</div><p>The Schengen window rolls forward every day. Counting it by hand means adding up half a year of stamps, again and again.</p></div>
+        <div class="pain"><div class="num">183</div><p>Stay past 183 days and a country may treat you as a tax resident, and not every country starts its year on January 1.</p></div>
+        <div class="pain"><div class="num">199</div><p>Countries, each with its own visa-free allowance for your passport. Nobody keeps all of them in their head.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+
+      <div class="feature reveal">
+        <div class="shot"><div class="phone"><img src="/img/visa.webp" alt="Schengen 90/180 card with 22 days left and a Thailand DTV visa" width="600" height="1304" loading="lazy"></div></div>
+        <div>
+          <p class="eyebrow">Visa days</p>
+          <h2>Never overstay a visa again.</h2>
+          <p class="lead">See exactly how many days you have left, before the border officer does.</p>
+          <ul class="checks">
+            <li>Schengen 90/180 calculator, recalculated every day you spend in the area</li>
+            <li>Visa-free allowances for your passport in 199 countries</li>
+            <li>Add your own visas: digital nomad visas, e-visas, per-stay or rolling limits</li>
+            <li>Alerts at 75%, 90% and 100% of a limit, and a reminder before a visa expires</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="feature flip reveal">
+        <div class="shot"><div class="phone"><img src="/img/tax.webp" alt="Days present in Indonesia, Thailand, Vietnam and the UK against 183 days" width="600" height="1304" loading="lazy"></div></div>
+        <div>
+          <p class="eyebrow">Tax days</p>
+          <h2>See the 183-day line coming.</h2>
+          <p class="lead">Know where you stand before you book the next flight, not after the tax year ends.</p>
+          <ul class="checks">
+            <li>Days per country, counted in each country's own tax year</li>
+            <li>Handles the UK, Australian and New Zealand tax years, not just January to December</li>
+            <li>Every past year at a glance, for your accountant</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="feature reveal">
+        <div class="shot"><div class="phone"><img src="/img/map.webp" alt="Map with every city you stayed in, currently Lisbon, Portugal" width="600" height="1304" loading="lazy"></div></div>
+        <div>
+          <p class="eyebrow">Automatic</p>
+          <h2>It logs every stay on its own.</h2>
+          <p class="lead">No check-ins, no typing. Nomadu notices when you arrive somewhere new.</p>
+          <ul class="checks">
+            <li>Records your stays in the background, battery friendly</li>
+            <li>A timeline and a map of every city you have lived in</li>
+            <li>Add past trips by hand, or import them from screenshots of your bookings</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="feature flip reveal">
+        <div class="shot"><div class="phone"><img src="/img/stopinfo.webp" alt="Planned stop in Tokyo: 11 days, 90 days visa-free, two places to stay" width="600" height="1304" loading="lazy"></div></div>
+        <div>
+          <p class="eyebrow">Plan</p>
+          <h2>Know before you book.</h2>
+          <p class="lead">Add the next stops and see the visa days you would have left at each one.</p>
+          <ul class="checks">
+            <li>Compare places to stay side by side: price per night, rating, cancellation</li>
+            <li>Keep tickets, passports and bookings with the trip</li>
+            <li>Share a trip with friends and plan it together</li>
+          </ul>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section id="ai">
+    <div class="wrap">
+      <div class="band reveal">
+        <div>
+          <p class="eyebrow">Works with your AI</p>
+          <h2>Ask your assistant. It knows your days.</h2>
+          <p class="lead">Connect your AI agent to Nomadu. It can check how many days you have left and add stops to a trip for you.</p>
+        </div>
+        <div class="chat" aria-label="Example conversation with an AI agent">
+          <div class="msg me">Can I spend three weeks in Portugal in May without breaking Schengen?</div>
+          <div class="msg ai">Yes. With your stays so far you would be at 81 of 90 days on May 31. Want me to add Lisbon, May 4 to 25, to your spring trip?</div>
+          <div class="msg me">Do it.</div>
+          <div class="msg ai">Added. 9 Schengen days left after Lisbon.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="pricing" class="center">
+    <div class="wrap reveal">
+      <p class="eyebrow">Pricing</p>
+      <h2>Cheaper than one overstay fine.</h2>
+      <p class="lead">Try everything free for 14 days with the yearly plan.</p>
+      <div class="plans">
+        <div class="plan"><div class="name">Monthly</div><div class="price">$9.99<small> / month</small></div><p>Cancel any time.</p></div>
+        <div class="plan best"><span class="tag">14 days free</span><div class="name">Yearly</div><div class="price">$79.99<small> / year</small></div><p>About $6.67 a month. Starts with a free trial.</p></div>
+        <div class="plan"><div class="name">Lifetime</div><div class="price">$99.99</div><p>Pay once, keep it.</p></div>
+      </div>
+      <p class="fineprint">Prices in USD, local prices in the App Store may differ. Subscriptions renew automatically and can be cancelled in your Apple Account settings.</p>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <div class="center"><p class="eyebrow">Questions</p><h2>Good to know</h2></div>
+      <div class="faq">
+        <details><summary>How does Nomadu know which country I'm in?</summary><p>With your permission it uses your iPhone's location in the background and only records a new stay once it is sure you moved. You can also add trips by hand or import them from screenshots of your bookings.</p></details>
+        <details><summary>Does it drain my battery?</summary><p>No. Nomadu listens for significant moves instead of tracking every step, so it runs quietly in the background.</p></details>
+        <details><summary>How does the Schengen 90/180 count work?</summary><p>You may spend 90 days in any rolling 180-day period in the Schengen Area. Nomadu looks back 180 days from every day, counts the days you were inside, and shows what is left and when days free up again.</p></details>
+        <details><summary>Which passports and countries are covered?</summary><p>Visa-free allowances for your passport in 199 countries. If you hold a specific visa, such as a digital nomad visa or an e-visa, add it and Nomadu counts against its limit instead.</p></details>
+        <details><summary>Is this legal or tax advice?</summary><p>No. Nomadu gives estimates to help you plan. Rules change and depend on your situation, so check the official source or an advisor before you decide. Every visa card links to its official source.</p></details>
+        <details><summary>What happens to my data?</summary><p>No ads, and your data is never sold. You can delete your account and everything in it from inside the app at any time.</p></details>
+        <details><summary>Is there an Android version?</summary><p>Not yet. Nomadu is available for iPhone.</p></details>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="final reveal">
+        <div class="cloud c1"></div><div class="cloud c2"></div>
+        <h2>Stop counting. Start traveling.</h2>
+        <p class="lead">Install Nomadu and it starts counting from your next stay.</p>
+        <a class="btn btn-light store" href="https://apps.apple.com/app/idAPP_STORE_ID" data-cta="footer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.96-3.46-1.07-1.56-2.73-1.78-3.32-1.8-1.41-.14-2.76.83-3.48.83-.72 0-1.82-.81-3-.79-1.54.02-2.96.9-3.76 2.28-1.6 2.78-.41 6.9 1.15 9.16.76 1.1 1.67 2.34 2.86 2.3 1.15-.05 1.58-.74 2.97-.74 1.38 0 1.78.74 2.99.72 1.24-.02 2.02-1.12 2.77-2.23.87-1.28 1.23-2.52 1.25-2.58-.03-.01-2.4-.92-2.42-3.65zM14.1 5.86c.63-.77 1.06-1.83.94-2.9-.91.04-2.02.61-2.67 1.37-.58.67-1.09 1.76-.96 2.8 1.02.08 2.06-.52 2.69-1.27z"/></svg>
+          Download on the App Store
+        </a>
+        <p class="cta-note" style="color:#17385a">Free for 14 days on the yearly plan.</p>
+      </div>
+    </div>
+  </section>
+
 </main>
+
+<footer>
+  <div class="wrap">
+    <span>&copy; 2026 Nomadu</span>
+    <nav>
+      <a href="/terms">Terms of Use</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/impressum" rel="nofollow">Legal Notice</a>
+    </nav>
+    <p class="disclaimer">Nomadu gives estimates to help you plan. It is not legal or tax advice. Apple and the Apple logo are trademarks of Apple Inc. App Store is a service mark of Apple Inc.</p>
+  </div>
+</footer>
+
+<script>
+  // Hand the ad campaign on to the App Store, so App Store Connect can show
+  // installs per campaign. ct = campaign token, pt = provider token from
+  // App Store Connect (App Analytics, Campaigns). No cookies, nothing stored.
+  (function () {
+    var PROVIDER_TOKEN = ''; // fill in from App Store Connect
+    var q = new URLSearchParams(location.search);
+    var campaign = [q.get('utm_source'), q.get('utm_campaign')].filter(Boolean).join('-').slice(0, 40);
+    document.querySelectorAll('a.store').forEach(function (a) {
+      var url = new URL(a.href);
+      if (campaign) url.searchParams.set('ct', campaign + '-' + a.dataset.cta);
+      if (PROVIDER_TOKEN) url.searchParams.set('pt', PROVIDER_TOKEN);
+      url.searchParams.set('mt', '8');
+      a.href = url.toString();
+    });
+
+    var els = document.querySelectorAll('.reveal');
+    if (!('IntersectionObserver' in window)) { els.forEach(function (e) { e.classList.add('in'); }); return; }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+    }, { threshold: 0.12 });
+    els.forEach(function (e) { io.observe(e); });
+  })();
+</script>
 </body>
 </html>
