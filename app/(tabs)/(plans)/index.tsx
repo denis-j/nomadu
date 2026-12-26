@@ -1,7 +1,5 @@
 import { useCallback, useState } from 'react';
 import {
-  ActionSheetIOS,
-  Alert,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -22,8 +20,9 @@ import { useJourneys } from '../../../hooks/useJourneys';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { parseDate, type Journey } from '../../../lib/database';
-import { deleteJourneyWithDocuments } from '../../../lib/documents';
-import { inviteFriends, leaveTrip, stopSharing } from '../../../lib/shareActions';
+import { daysOnTheRoad, splitJourneys } from '../../../lib/tripPhase';
+import { useJourneyMenu } from '../../../hooks/useJourneyMenu';
+import { POSTER_GAP, TripPoster, usePosterSize } from '../../../components/TripPoster';
 import { Flag } from '../../../components/Flag';
 import { listCardStyles } from '../../../components/ListCard';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -56,13 +55,10 @@ type JourneyCardData = Omit<Journey, 'countries'> & {
 
 function JourneyCard({
   journey,
-  onDelete,
-  onChanged,
+  onLongPress,
 }: {
   journey: JourneyCardData;
-  onDelete: (id: number) => void;
-  /** Sharing started, stopped or left: the list re-reads. */
-  onChanged: () => void;
+  onLongPress: () => void;
 }) {
   const router = useRouter();
   const { t } = useTranslation();
@@ -102,34 +98,6 @@ function JourneyCard({
   const shared = followed || !!journey.share_code;
   const people = shared ? avatarPeopleFromJson(journey.travellers, user?.uid ?? null, journey) : [];
 
-  // A friend's trip can only be left; one's own can be shared, unshared, deleted.
-  const handleLongPress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    if (followed) {
-      ActionSheetIOS.showActionSheetWithOptions(
-        { options: [t('plans.leaveTrip'), t('common.cancel')], destructiveButtonIndex: 0, cancelButtonIndex: 1, title: journey.title },
-        (i) => { if (i === 0) leaveTrip(journey).then(onChanged); },
-      );
-      return;
-    }
-    const options = [t('plans.inviteFriends'), ...(journey.share_code ? [t('plans.stopSharing')] : []), t('plans.deleteTrip'), t('common.cancel')];
-    ActionSheetIOS.showActionSheetWithOptions(
-      { options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1, title: journey.title },
-      (i) => {
-        if (i === 0) inviteFriends(journey).then(onChanged);
-        else if (journey.share_code && i === 1) stopSharing(journey).then(onChanged);
-        // Same question as on the trip screen: stops and documents go with
-        // it, and there is no undo.
-        else if (i === options.length - 2) {
-          Alert.alert(t('plans.deleteTripTitle'), t('plans.deleteTripBody'), [
-            { text: t('common.cancel'), style: 'cancel' },
-            { text: t('common.delete'), style: 'destructive', onPress: () => onDelete(journey.id) },
-          ]);
-        }
-      },
-    );
-  };
-
   const CardWrap = hasGlass ? GlassView : View;
   const cardProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
@@ -139,7 +107,7 @@ function JourneyCard({
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         router.push(`/(tabs)/(plans)/${journey.id}` as any);
       }}
-      onLongPress={handleLongPress}
+      onLongPress={onLongPress}
       activeOpacity={0.85}
       style={styles.cardTouchable}
     >
@@ -181,6 +149,9 @@ function JourneyCard({
   );
 }
 
+/** Posters in the row; the rest is one tap away in the album. */
+const ALBUM_ROW = 6;
+
 // ─── Screen ──────────────────────────────────────────────────────────────────
 
 export default function JourneysScreen() {
@@ -201,11 +172,15 @@ export default function JourneysScreen() {
     router.push('/(tabs)/(plans)/create');
   }, [router]);
 
-  const handleDelete = useCallback(async (id: number) => {
-    await deleteJourneyWithDocuments(id);
-    refresh();
-  }, [refresh]);
+  // Over once the last day is: those move down into the album, by themselves.
+  const { ahead, past } = splitJourneys(journeys);
+  const openMenu = useJourneyMenu(refresh);
+  const poster = usePosterSize();
 
+  const openAlbum = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push('/(tabs)/(plans)/album');
+  };
 
   // ─── Header ───────────────────────────────────────────────────────────────
 
@@ -231,16 +206,16 @@ export default function JourneysScreen() {
         contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
       >
-        {!loading && journeys.length === 0 ? (
+        {ahead.length === 0 ? (
           <EmptyState
             inline
             icons={[{ name: 'compass', color: '#A6B4C2' }, { name: 'airplane', color: '#4DC1FF' }, { name: 'map', color: '#A6B4C2' }]}
-            title={t('plans.noJourneysTitle')}
+            title={t(past.length > 0 ? 'album.nextTitle' : 'plans.noJourneysTitle')}
             subtitle={t('plans.noJourneysSub')}
             primary={{ label: t('plans.createTrip'), icon: 'add-circle-outline', onPress: () => router.push('/(tabs)/(plans)/create') }}
           />
         ) : (
-          journeys.map((j) => (
+          ahead.map((j) => (
             <JourneyCard
               key={j.id}
               journey={{
@@ -250,12 +225,41 @@ export default function JourneysScreen() {
                 last_end: j.last_end ?? null,
                 countries: j.countries ?? null,
               }}
-              onDelete={handleDelete}
-              onChanged={refresh}
+              onLongPress={() => openMenu(j)}
             />
           ))
         )}
 
+          {/* ── Finished trips ── */}
+          {past.length > 0 && (
+            <>
+              <View style={[styles.featSection, styles.featHead]}>
+                <View style={styles.featHeadText}>
+                  <Text style={styles.featSectionTitle}>{t('album.title')}</Text>
+                  <Text style={styles.featSectionSub}>
+                    {t(past.length === 1 ? 'album.summaryOne' : 'album.summaryMany', { count: past.length, days: daysOnTheRoad(past) })}
+                  </Text>
+                </View>
+                <Pressable onPress={openAlbum} hitSlop={12} accessibilityRole="button" style={({ pressed }) => [styles.featAll, pressed && { opacity: 0.5 }]}>
+                  <Text style={styles.featAllText}>{t('album.all')}</Text>
+                  <Ionicons name="chevron-forward" size={15} color={Colors.text} />
+                </Pressable>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.bleed}
+                contentContainerStyle={styles.bleedContent}
+                decelerationRate="fast"
+                snapToInterval={poster.width + POSTER_GAP}
+                snapToAlignment="start"
+              >
+                {past.slice(0, ALBUM_ROW).map((j) => (
+                  <TripPoster key={j.id} journey={j} onLongPress={openMenu} />
+                ))}
+              </ScrollView>
+            </>
+          )}
 
           {/* ── Destination guides ── */}
           <View style={styles.featSection}>
@@ -265,7 +269,8 @@ export default function JourneysScreen() {
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.featScroll}
+            style={styles.bleed}
+            contentContainerStyle={styles.bleedContent}
             decelerationRate="fast"
             snapToInterval={GUIDE_CARD_WIDTH + 12}
             snapToAlignment="start"
@@ -342,6 +347,13 @@ const styles = StyleSheet.create({
     marginTop: 8,
     marginBottom: 12,
   },
+  featHead: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 12 },
+  featHeadText: { flex: 1 },
+  featAll: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  featAllText: { ...Typography.button },
+  // The row runs to the screen's edges, past the page's own margin.
+  bleed: { marginHorizontal: -16 },
+  bleedContent: { gap: POSTER_GAP, paddingHorizontal: 16 },
   featSectionTitle: {
     ...Typography.titleLarge,
     fontSize: FontSize.title3,
@@ -351,10 +363,6 @@ const styles = StyleSheet.create({
     ...Typography.bodySmall,
     color: Colors.textTertiary,
     marginTop: 2,
-  },
-  featScroll: {
-    gap: 12,
-    paddingRight: 16,
   },
 
 });

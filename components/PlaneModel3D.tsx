@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { StyleSheet, ViewStyle } from 'react-native';
 import Animated, {
   Easing,
@@ -27,6 +27,8 @@ interface PlaneModel3DProps {
   cameraZ?: number;
   /** Optional wrapper style override. */
   style?: ViewStyle;
+  /** The model's file is there, for an entrance that should not play without it. */
+  onReady?: () => void;
 }
 
 /**
@@ -39,6 +41,7 @@ export function PlaneModel3D({
   height = 200,
   cameraZ = 11,
   style,
+  onReady,
 }: PlaneModel3DProps) {
   const tilt = useSharedValue(0);
 
@@ -66,13 +69,13 @@ export function PlaneModel3D({
       pointerEvents="none"
     >
       <FilamentScene>
-        <PlaneScene cameraZ={cameraZ} />
+        <PlaneScene cameraZ={cameraZ} onReady={onReady} />
       </FilamentScene>
     </Animated.View>
   );
 }
 
-function PlaneScene({ cameraZ }: { cameraZ: number }) {
+function PlaneScene({ cameraZ, onReady }: { cameraZ: number; onReady?: () => void }) {
   const cameraManipulator = useCameraManipulator({
     orbitHomePosition: [0, 0, cameraZ],
     targetPosition: [0, 0, 0],
@@ -80,6 +83,11 @@ function PlaneScene({ cameraZ }: { cameraZ: number }) {
   });
 
   const uri = useGlbUri(PLANE);
+  const ready = useRef(onReady);
+  ready.current = onReady;
+  useEffect(() => {
+    if (uri) ready.current?.();
+  }, [uri]);
 
   return (
     <FilamentView style={styles.filament} enableTransparentRendering>

@@ -790,6 +790,8 @@ export interface Journey {
   first_start?: string | null;
   last_end?: string | null;
   countries?: string; // JSON array of unique country_codes
+  /** JSON array of [latitude, longitude] per stop that has a place, in order: the route on a poster. */
+  route?: string;
   /** JSON array of [name, uid, sync_id] per traveller, for the faces on the card. */
   travellers?: string;
 }
@@ -828,6 +830,15 @@ export async function getAllJourneys(): Promise<Journey[]> {
         FROM journey_legs l2
         WHERE l2.journey_id = j.id
       ) AS countries,
+      (
+        SELECT json_group_array(json_array(p.latitude, p.longitude))
+        FROM (
+          SELECT l3.latitude, l3.longitude
+          FROM journey_legs l3
+          WHERE l3.journey_id = j.id AND l3.latitude IS NOT NULL AND l3.longitude IS NOT NULL
+          ORDER BY l3.sort_order ASC, l3.start_date ASC
+        ) p
+      ) AS route,
       (
         SELECT json_group_array(json_array(t.name, t.uid, t.sync_id, t.avatar))
         FROM journey_travellers t

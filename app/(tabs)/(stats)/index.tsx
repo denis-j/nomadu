@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Svg, { Circle } from 'react-native-svg';
-import { CloudBackdrop, type CloudPatch } from '../../../components/CloudBackdrop';
+import { CloudCard } from '../../../components/CloudCard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useNavigation } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -274,25 +274,10 @@ const RING_RADIUS = (RING_SIZE - RING_STROKE) / 2;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 /**
- * Cloud patches for the card's proportions. The button's set is tuned for a
- * low strip; a card has room for a few larger, softer masses, drifting up
- * from the lower left the way the "N" in the logo does.
- */
-const HERO_PATCHES: CloudPatch[] = [
-  { x: 0.20, y: 0.78, rx: 0.24, ry: 0.34 },
-  { x: 0.50, y: 0.92, rx: 0.20, ry: 0.26 },
-  { x: 0.80, y: 0.28, rx: 0.18, ry: 0.30 },
-  { x: 0.92, y: 0.80, rx: 0.12, ry: 0.22 },
-  { x: 0.48, y: 0.10, rx: 0.14, ry: 0.16 },
-];
-
-/**
  * The headline card, painted with the brand's cloud surface.
  *
- * A flat gradient made it read like any dashboard tile. The CloudBackdrop is
- * the same rendering the primary button uses, so the card belongs to the app
- * instead of to a template. The number is heavy and tabular so digits do not
- * shimmer when they change.
+ * A flat gradient made it read like any dashboard tile (see CloudCard). The
+ * number is heavy and tabular so digits do not shimmer when they change.
  */
 function StatsHero({
   stats,
@@ -310,7 +295,6 @@ function StatsHero({
   visa: VisaStatus | null;
 }) {
   const { t, countryName } = useTranslation();
-  const [size, setSize] = useState({ w: 0, h: 0 });
   const isYearMode = yearFilter !== null;
 
   // "Days tracked" could only ever answer how complete the location history is,
@@ -347,14 +331,7 @@ function StatsHero({
   const dashOffset = RING_CIRCUMFERENCE * (1 - pct / 100);
 
   return (
-    <View
-      style={heroStyles.card}
-      onLayout={(e) => {
-        const { width, height } = e.nativeEvent.layout;
-        if (width !== size.w || height !== size.h) setSize({ w: width, h: height });
-      }}
-    >
-      <CloudBackdrop width={size.w} height={size.h} patches={HERO_PATCHES} blur={7} />
+    <CloudCard>
       <View style={heroStyles.row}>
         <View style={heroStyles.textBlock}>
           <Text style={heroStyles.eyebrow}>{eyebrow}</Text>
@@ -390,22 +367,11 @@ function StatsHero({
           </View>
         </View>
       </View>
-    </View>
+    </CloudCard>
   );
 }
 
 const heroStyles = StyleSheet.create({
-  card: {
-    borderRadius: 24,
-    borderCurve: 'continuous',
-    overflow: 'hidden',
-    padding: 20,
-    minHeight: 148,
-    justifyContent: 'center',
-    // Same glassy edge as the button, so the two read as one material.
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.6)',
-  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',

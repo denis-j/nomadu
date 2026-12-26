@@ -15,6 +15,19 @@ ones in the code; change them there, then here.
 | AI suggestions | Same anatomy as a stop, dashed 1.5pt border instead of a surface, hollow dot. Header is a glass capsule with a chevron; chips are 999-radius capsules, black when active. |
 | Bottom | 100pt of padding so the last card clears the floating tab bar. |
 
+### Once the trip is over
+
+Nothing is stored: a trip is past the day after its last one (`lib/tripPhase.ts`). The page keeps its build, with these differences:
+
+| Block | What changes |
+| --- | --- |
+| Map | `TripRouteMap` instead of the dashed plan: a plain map picture with the route drawn over it as a solid white arc and red dots. The album's posters and the landing moment use the same component. |
+| Under the map | `TripReturnCard`: the cloud card (back since, days, where, a passport stamp with the countries and dates, `TripStamp`) and three fact tiles (stops, distance as the crow flies, cost or countries). |
+| Things to do | Hidden while empty. |
+| AI suggestions | Gone, and not asked for. |
+
+The day after, the app welcomes the trip back once (`TripLandedGate`, `lib/tripLanded.ts`), and in the Plan tab it moves from the list into the album.
+
 Continuous corner curves everywhere (`borderCurve: 'continuous'`).
 
 ## Tokens

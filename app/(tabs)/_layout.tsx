@@ -6,6 +6,7 @@ import { useNotificationCheck } from '../../hooks/useNotificationCheck';
 import { requestNotificationPermissions } from '../../lib/notifications';
 import { consumePendingInvite } from '../../lib/sharing';
 import { useTranslation } from '../../contexts/LanguageContext';
+import { TripLandedGate } from '../../components/TripLandedGate';
 import { consumeReturnToSettings, HIDEABLE_TABS, useHiddenTabs, type HideableTab } from '../../hooks/useHiddenTabs';
 
 const { Trigger } = NativeTabs;
@@ -70,6 +71,7 @@ export default function TabLayout() {
   // labels only for the selected tab when there are more than three: every
   // other tab was invisible.
   return (
+    <>
     <NativeTabs minimizeBehavior="onScrollDown" iconColor={{ default: '#00000066', selected: '#000000' }} tintColor="#000000">
       <Trigger name="(map)" hidden={hidden.includes('map')}>
         <Trigger.Icon sf={{ default: 'map', selected: 'map.fill' }} md="map" />
@@ -92,5 +94,8 @@ export default function TabLayout() {
         <Trigger.Label>{t('tabs.settings')}</Trigger.Label>
       </Trigger>
     </NativeTabs>
+    {/* Its button leads into the album, which lives in the Plan tab. */}
+    {!hidden.includes('plans') && <TripLandedGate />}
+    </>
   );
 }

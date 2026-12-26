@@ -131,6 +131,11 @@ export function formatMonthYear(d: Date | string): string {
   return asDate(d).toLocaleDateString(appLocale(), { month: 'long', year: 'numeric' });
 }
 
+/** "Nov 2026" / "Nov. 2026": the month on a trip's poster. */
+export function formatMonthYearShort(d: Date | string): string {
+  return asDate(d).toLocaleDateString(appLocale(), { month: 'short', year: 'numeric' });
+}
+
 /** "Sep 24, 2026, 2:05 PM" / "24. Sept. 2026, 14:05": a moment, for stamps like the last sync. */
 export function formatMoment(iso: string): string {
   return new Date(iso).toLocaleString(appLocale(), { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });

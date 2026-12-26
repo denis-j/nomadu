@@ -44,3 +44,23 @@ export function localizedCountryName(name: string | null | undefined, language: 
   }
   return name;
 }
+
+/** Countries German puts an article in front of, as they read after "in"; the Maldives and such take "auf". */
+const DE_IN: Record<string, string> = {
+  US: 'in den USA', NL: 'in den Niederlanden', AE: 'in den Emiraten',
+  PH: 'auf den Philippinen', MV: 'auf den Malediven', SC: 'auf den Seychellen', BS: 'auf den Bahamas',
+  KM: 'auf den Komoren', FO: 'auf den Färöern', MT: 'auf Malta', CY: 'auf Zypern', CU: 'auf Kuba',
+  MU: 'auf Mauritius', JM: 'auf Jamaika',
+  CH: 'in der Schweiz', TR: 'in der Türkei', SK: 'in der Slowakei', UA: 'in der Ukraine', MN: 'in der Mongolei',
+  DO: 'in der Dominikanischen Republik', CF: 'in der Zentralafrikanischen Republik', VA: 'in der Vatikanstadt',
+  GB: 'im Vereinigten Königreich', LB: 'im Libanon', IR: 'im Iran', IQ: 'im Irak', SD: 'im Sudan', OM: 'im Oman',
+};
+const EN_THE = new Set(['US', 'NL', 'AE', 'PH', 'MV', 'SC', 'BS', 'KM', 'FO', 'DO', 'CF', 'GB']);
+
+/** "in Japan", "in den USA", "in the Netherlands": a country as the place something happened in. */
+export function inCountry(name: string, language: string): string {
+  const code = getCountryCode(name)?.toUpperCase() ?? '';
+  if (language === 'de' && DE_IN[code]) return DE_IN[code];
+  if (language === 'en' && EN_THE.has(code)) return `in the ${name.replace(/^the /i, '')}`;
+  return `in ${localizedCountryName(name, language)}`;
+}

@@ -35,6 +35,9 @@ import { ACTIVITIES_UI } from '../../../lib/activityModel';
 import { balances, formatAmount, totals } from '../../../lib/expenseModel';
 import { planChipShort, statusColor } from '../../../components/accommodationForm';
 import type { LocalAccommodation } from '../../../lib/accommodations';
+import { TripReturnCard } from '../../../components/TripReturnCard';
+import { TripRouteMap } from '../../../components/TripRouteMap';
+import { isPastTrip } from '../../../lib/tripPhase';
 import { DocumentsEntryCard, EntryCard } from '../../../components/JourneyDocuments';
 import { GlassDisc } from '../../../components/GlassDisc';
 import { AvatarStack, avatarPeople, avatarStackWidth, type AvatarPerson } from '../../../components/TravellerAvatars';
@@ -366,6 +369,30 @@ function JourneyMapCard({ legs, headerHeight, onPress }: { legs: JourneyLeg[]; h
         </>
       )}
       {/* A whisper of the background behind the header, for the title over sea. */}
+      <LinearGradient
+        pointerEvents="none"
+        colors={[Colors.background + 'B3', Colors.background + '00']}
+        style={[styles.mapFade, { height: headerHeight + 16 }]}
+      />
+    </Pressable>
+  );
+}
+
+/**
+ * The map of a finished trip: same place, same tap, but the route was flown,
+ * so it is the solid arc of the album's posters instead of the dashed plan.
+ */
+function FlownMapCard({ route, headerHeight, onPress }: { route: { latitude: number; longitude: number }[]; headerHeight: number; onPress: () => void }) {
+  const { t } = useTranslation();
+  const listTop = useSafeAreaInsets().top;
+  const { width } = useWindowDimensions();
+  if (route.length === 0) return null;
+  // The part of the picture above the screen's edge, then the bar: the
+  // northernmost stop must not end up behind the title.
+  const covered = Math.round(2 * headerHeight - listTop);
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={t('trip.openRouteMap')} style={[styles.mapCard, { marginTop: listTop - headerHeight }]}>
+      <TripRouteMap route={route} width={width} height={MAP_HEIGHT} insets={{ top: covered + 16, bottom: MAP_CHIP_ZONE, left: 48, right: 48 }} bold />
       <LinearGradient
         pointerEvents="none"
         colors={[Colors.background + 'B3', Colors.background + '00']}
@@ -1104,6 +1131,9 @@ export default function JourneyDetailScreen() {
       .finally(() => setVisaLoaded(true));
   }, [user?.uid]);
 
+  // Over once its last day is (lib/tripPhase.ts); nothing to switch by hand.
+  const ended = isPastTrip((journey?.legs ?? []).reduce((max, l) => (l.end_date > max ? l.end_date : max), ''));
+
   // ─── AI ──────────────────────────────────────────────────────────────────────
 
   const [suggestions, setSuggestions] = useState<StopSuggestion[]>([]);
@@ -1122,7 +1152,8 @@ export default function JourneyDetailScreen() {
     legs.map((l) => l.id).sort((a, b) => a - b).join(',');
 
   const loadSuggestions = useCallback(async (force = false, preference?: string) => {
-    if (!journey || journey.legs.length === 0) return;
+    // Where to go next is no question on a trip that is over.
+    if (!journey || journey.legs.length === 0 || ended) return;
     setSuggestionsLoading(true);
     setSuggestionsError(false);
     try {
@@ -1157,12 +1188,12 @@ export default function JourneyDetailScreen() {
     } finally {
       setSuggestionsLoading(false);
     }
-  }, [journey, cacheKey]);
+  }, [journey, ended, cacheKey]);
 
   // When the journey is ready: restore the wish and the collapsed state, then
   // ask the AI only if the section is actually open. Collapsed costs nothing.
   useEffect(() => {
-    if (!journey || journey.legs.length === 0) return;
+    if (!journey || journey.legs.length === 0 || ended) return;
     let cancelled = false;
     (async () => {
       let pref = '';
@@ -1181,7 +1212,7 @@ export default function JourneyDetailScreen() {
       if (!collapsed) loadSuggestions(false, pref || undefined);
     })();
     return () => { cancelled = true; };
-  }, [journey?.id, journey?.legs.length]);
+  }, [journey?.id, journey?.legs.length, ended]);
 
   const toggleSuggestions = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1297,7 +1328,7 @@ export default function JourneyDetailScreen() {
     });
   }, [router, journeyId]);
 
-  const legs = journey?.legs ?? [];
+  const legs = useMemo(() => journey?.legs ?? [], [journey?.legs]);
 
   const openMap = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1443,11 +1474,24 @@ export default function JourneyDetailScreen() {
   const lineHeight = contentSize > timelineTop ? contentSize - timelineTop - footerHeight - 70 - IOS_TAB_BAR : 0;
   const lineColor = Colors.primary + '20';
 
+  const past = useMemo(() => (ended ? tripSpan(legs, t) : null), [ended, legs, t]);
+  const route = useMemo(
+    () => legs.filter((l) => l.latitude != null && l.longitude != null).map((l) => ({ latitude: l.latitude as number, longitude: l.longitude as number })),
+    [legs],
+  );
+
   const listHeader = useMemo(() => (
     <View onLayout={onHeaderLayout}>
-      <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
+      {past ? (
+        <>
+          <FlownMapCard route={route} headerHeight={headerHeight} onPress={openMap} />
+          <TripReturnCard legs={legs} route={route} days={past.totalDays} start={past.start} end={past.end} expenses={expenses} />
+        </>
+      ) : (
+        <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
+      )}
       <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} />
-      {ACTIVITIES_UI && legs.length > 0 && (!readOnly || activities.length > 0) && (
+      {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
         <EntryCard
           icon="sparkles-outline"
           title={t('nav.thingsToDo')}
@@ -1475,13 +1519,13 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </View>
-  ), [legs, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses, user?.uid]);
+  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses, user?.uid]);
 
   const chainedSuggestions = useMemo(() => suggestions.map((s) => chainedSuggestion(s, legs)), [suggestions, legs]);
 
   const listFooter = useMemo(() => (
     <>
-      {legs.length > 0 && !readOnly && (
+      {legs.length > 0 && !readOnly && !past && (
         <AISuggestionsSection
           suggestions={chainedSuggestions}
           loading={suggestionsLoading}
@@ -1502,7 +1546,7 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </>
-  ), [legs.length, readOnly, chainedSuggestions, suggestionsLoading, suggestionsError, suggestionsCollapsed, aiPreference, handleAddSuggestion, loadSuggestions, toggleSuggestions, refineSuggestions]);
+  ), [legs.length, readOnly, past, chainedSuggestions, suggestionsLoading, suggestionsError, suggestionsCollapsed, aiPreference, handleAddSuggestion, loadSuggestions, toggleSuggestions, refineSuggestions]);
 
   // ─── Render ───────────────────────────────────────────────────────────────────
 

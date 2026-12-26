@@ -3,6 +3,8 @@ import { StyleSheet, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import RNMapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps';
 import { useJourney } from '../../../hooks/useJourney';
+import { curveCoordinates } from '../../../lib/routeGeometry';
+import { isPastTrip } from '../../../lib/tripPhase';
 import { useTranslation } from '../../../contexts/LanguageContext';
 
 const MAP_PIN = require('../../../assets/icons/map-pin.png');
@@ -23,6 +25,10 @@ export default function JourneyMapScreen() {
       .map((l) => ({ latitude: l.latitude as number, longitude: l.longitude as number, city: l.city })),
     [journey?.legs],
   );
+
+  // A finished trip was flown: a solid arc, as on its page. A plan is dashed.
+  const past = isPastTrip((journey?.legs ?? []).reduce((max, l) => (l.end_date > max ? l.end_date : max), ''));
+  const flown = useMemo(() => (past ? curveCoordinates(coords) : []), [past, coords]);
 
   const fit = () => {
     if (coords.length === 0) return;
@@ -47,7 +53,9 @@ export default function JourneyMapScreen() {
           mapType="standard"
           onMapReady={fit}
         >
-          {coords.length > 1 && (
+          {flown.length > 1 && <Polyline coordinates={flown} strokeColor="rgba(11,61,110,0.45)" strokeWidth={5.4} lineCap="round" lineJoin="round" />}
+          {flown.length > 1 && <Polyline coordinates={flown} strokeColor="#FFFFFF" strokeWidth={3.4} lineCap="round" lineJoin="round" />}
+          {!past && coords.length > 1 && (
             <Polyline coordinates={coords} strokeColor="rgba(0,0,0,0.45)" strokeWidth={1.5} lineDashPattern={[4, 6]} />
           )}
           {coords.map((c, i) => (

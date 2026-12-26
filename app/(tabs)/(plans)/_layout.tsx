@@ -183,6 +183,15 @@ export default function PlansStack() {
           contentStyle: { backgroundColor: sheetBackground },
         }}
       />
+      {/* The finished trips, all of them. */}
+      <Stack.Screen
+        name="album"
+        options={{
+          title: t('album.title'),
+          headerBackButtonDisplayMode: 'minimal',
+          headerLargeTitle: false,
+        }}
+      />
       <Stack.Screen
         name="guide"
         options={{
