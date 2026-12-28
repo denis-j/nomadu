@@ -210,19 +210,36 @@ export function visasAlongTrip(stops: Stop[], { trips, visas, citizenshipCode }:
   });
 }
 
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+
+/** The year only where it is not the stop's own. */
+const untilDate = (until: string, stopEnd: string) =>
+  until.slice(0, 4) === stopEnd.slice(0, 4) ? formatMonthDay(until) : formatDay(until);
+
 /**
- * The words for a stop. Its card has room for one fact: "Visa until Apr 9" on
- * the first stop of a stay, "Visa: 40 days left" from then on or when it gets
- * tight. The sheet (`full`) says both.
+ * The words for a stop's card, which has room for one fact: "Visa until Apr 9"
+ * on the first stop of a stay, "Visa: 40 days left" from then on or when it
+ * gets tight.
  */
-export function stopVisaText(v: StopVisa, stopEnd: string, t: (key: string, params?: Record<string, string | number>) => string, full = false): string {
+export function stopVisaChip(v: StopVisa, stopEnd: string, t: Translate): string {
   if (v.kind === 'needed') return t('visa.statusVisaNeeded');
   if (v.kind === 'valid' || !v.until) return t('tripVisa.valid');
   const what = t(`tripVisa.${v.what}`);
   if (v.none) return t('tripVisa.none', { what });
-  const date = v.until.slice(0, 4) === stopEnd.slice(0, 4) ? formatMonthDay(v.until) : formatDay(v.until);
-  const days = v.days === 1 ? t('tripVisa.day') : t('tripVisa.days', { n: v.days });
-  if (v.kind === 'over') return full ? t('tripVisa.over', { what, date, days }) : t('tripVisa.overShort', { what, date, n: v.days });
-  if (full) return v.days === 0 ? t('tripVisa.lastDay', { what }) : t('tripVisa.until', { what, date, days });
-  return v.days === 0 || (v.first && v.status === 'ok') ? t('tripVisa.untilShort', { what, date }) : t('tripVisa.left', { what, days });
+  const date = untilDate(v.until, stopEnd);
+  if (v.kind === 'over') return t('tripVisa.over', { what, date, n: v.days });
+  if (v.days === 0 || (v.first && v.status === 'ok')) return t('tripVisa.until', { what, date });
+  return v.days === 1 ? t('tripVisa.leftOne', { what }) : t('tripVisa.left', { what, n: v.days });
+}
+
+/** The same as a row of the stop's sheet, on one line: "Visa-free" on the left, "Until Jun 30 · 26 days left" on the right. */
+export function stopVisaRow(v: StopVisa, stopEnd: string, t: Translate): { label: string; value: string } {
+  const label = t(`tripVisa.${v.what}`);
+  if (v.kind === 'needed') return { label, value: t('visa.statusVisaNeeded') };
+  if (v.kind === 'valid' || !v.until) return { label, value: t('visa.statusValid') };
+  if (v.none) return { label, value: t('tripVisa.rowNone') };
+  const date = untilDate(v.until, stopEnd);
+  if (v.kind === 'over') return { label, value: t('tripVisa.rowOver', { date, n: v.days }) };
+  if (v.days === 0) return { label, value: t('tripVisa.rowUntil', { date }) };
+  return { label, value: v.days === 1 ? t('tripVisa.rowLeftOne', { date }) : t('tripVisa.rowLeft', { date, n: v.days }) };
 }

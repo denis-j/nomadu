@@ -58,6 +58,8 @@ type Params = {
   readOnly?: string;
   /** The visa line of the itinerary's card, and its colour when it warns. */
   visa?: string;
+  /** What it is counted against, the row's label: "Visa-free". */
+  visaKind?: string;
   visaColor?: string;
 };
 
@@ -248,7 +250,7 @@ export default function StopInfoScreen() {
             {visa ? (
               <>
                 <DetailSeparator />
-                <DetailRow icon="document-text-outline" label={t('stopInfo.visa')} value={visa} color={params.visaColor} />
+                <DetailRow icon="document-text-outline" label={params.visaKind ?? t('stopInfo.visa')} value={visa} color={params.visaColor} />
               </>
             ) : null}
             {params.notes ? (

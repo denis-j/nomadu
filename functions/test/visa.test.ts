@@ -2,7 +2,8 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { calculateAllVisaStatuses, parseDate, visaWhileIn, type VisaStatus } from '../../lib/visaCalculations';
-import { stopVisaText, visasAlongTrip } from '../../lib/tripVisa';
+import { translations } from '../../lib/i18n/translations';
+import { stopVisaChip, stopVisaRow, visasAlongTrip } from '../../lib/tripVisa';
 import type { UserVisa } from '../../lib/userVisas';
 import { getRuleForCitizen } from '../../constants/visaRules';
 import { datasetStatedDays } from '../../constants/visaDataLookup';
@@ -377,14 +378,24 @@ describe('what a planned stop says about the visa', () => {
   });
 
   test('the words', () => {
-    const t = (key: string, p: Record<string, string | number> = {}) => `${key}${JSON.stringify(p)}`;
     const said = along(vietnam, { visas: [evisa()] });
-    const text = (i: number, full?: boolean) => stopVisaText(said[i]!, vietnam[i].end_date, t, full).split('{')[0];
-    assert.deepEqual([text(0), text(1), text(4)], ['tripVisa.untilShort', 'tripVisa.left', 'tripVisa.overShort']);
-    assert.deepEqual([text(0, true), text(1, true), text(4, true)], ['tripVisa.until', 'tripVisa.until', 'tripVisa.over']);
+    const t = (lang: 'en' | 'de') => (key: string, p: Record<string, string | number> = {}) => {
+      const [group, name] = key.split('.');
+      const text = (translations[lang] as unknown as Record<string, Record<string, string>>)[group][name];
+      return text.replace(/\{(\w+)\}/g, (_, k: string) => String(p[k]));
+    };
+    const chip = (i: number) => stopVisaChip(said[i]!, vietnam[i].end_date, t('en'));
+    assert.deepEqual([chip(0), chip(1), chip(4)], ['Visa until Apr 9', 'Visa: 40 days left', 'Visa until Apr 9 · 6d over']);
+    const row = (i: number, lang: 'en' | 'de' = 'en') => stopVisaRow(said[i]!, vietnam[i].end_date, t(lang));
+    assert.deepEqual([row(0), row(4)], [
+      { label: 'Visa', value: 'Until Apr 9 · 54 days left' },
+      { label: 'Visa', value: 'Until Apr 9 · 6d over' },
+    ]);
+    // The row has one line: about 34 characters next to its label.
+    for (const lang of ['en', 'de'] as const) said.forEach((_, i) => assert.ok(row(i, lang).value.length <= 32, row(i, lang).value));
     // Tight on the first stop already: the days matter more than the date.
-    const tight = (end: string) => stopVisaText(say(stop('VN', '2027-01-11', end), { visas: [evisa()] })!, end, t).split('{')[0];
-    assert.deepEqual([tight('2027-04-05'), tight('2027-04-09')], ['tripVisa.left', 'tripVisa.untilShort']);
+    const tight = (end: string) => stopVisaChip(say(stop('VN', '2027-01-11', end), { visas: [evisa()] })!, end, t('en'));
+    assert.deepEqual([tight('2027-04-05'), tight('2027-04-08'), tight('2027-04-09')], ['Visa: 4 days left', 'Visa: 1 day left', 'Visa until Apr 9']);
   });
 
   test('a visa that is missing is said as such, visited before or not', () => {

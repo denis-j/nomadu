@@ -63,7 +63,7 @@ import { deleteJourneyWithDocuments } from '../../../lib/documents';
 import { inviteFriends, leaveTrip, stopSharing } from '../../../lib/shareActions';
 import { getCitizenship, getHasFixedResidence } from '../../../lib/onboarding';
 import { calculateAllVisaStatuses } from '../../../lib/visaCalculations';
-import { stopVisaText, visasAlongTrip, type StopVisa, type TripVisaInput } from '../../../lib/tripVisa';
+import { stopVisaChip, stopVisaRow, visasAlongTrip, type StopVisa, type TripVisaInput } from '../../../lib/tripVisa';
 import { getAllUserVisas } from '../../../lib/userVisas';
 import { calculateAllTaxStatuses, TaxStatus } from '../../../lib/taxCalculations';
 import { chainDates, countDays, fromYmd, toYmd, formatDayRange } from '../../../lib/days';
@@ -1312,6 +1312,7 @@ export default function JourneyDetailScreen() {
 
   const openStopInfo = useCallback((leg: JourneyLeg) => {
     const visa = stopVisas.get(leg.id);
+    const visaRow = visa && stopVisaRow(visa, leg.end_date, t);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push({
       pathname: '/(tabs)/(plans)/stop-info',
@@ -1329,7 +1330,8 @@ export default function JourneyDetailScreen() {
         ...(journey?.legs[0]?.id !== leg.id && { lockStart: '1' }),
         ...(leg.sync_id && journey?.sync_id && { stopSyncId: leg.sync_id, journeySyncId: journey.sync_id }),
         ...(readOnly && { readOnly: '1' }),
-        ...(visa && { visa: stopVisaText(visa, leg.end_date, t, true), ...(visa.status !== 'ok' && { visaColor: visaChipColor(visa) }) }),
+        ...(visaRow && { visa: visaRow.value, visaKind: visaRow.label }),
+        ...(visa && visa.status !== 'ok' && { visaColor: visaChipColor(visa) }),
       },
     });
   }, [router, journeyId, journey?.legs, journey?.sync_id, readOnly, stopVisas, t]);
@@ -1481,7 +1483,7 @@ export default function JourneyDetailScreen() {
       <ScaleDecorator>
         <LegCard
           leg={item}
-          visaText={visa ? stopVisaText(visa, item.end_date, t) : null}
+          visaText={visa ? stopVisaChip(visa, item.end_date, t) : null}
           visaColor={visa ? visaChipColor(visa) : Colors.text}
           stay={item.sync_id ? stays.get(item.sync_id) ?? null : null}
           onPress={openStopInfo}
