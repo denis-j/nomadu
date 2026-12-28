@@ -33,6 +33,7 @@ const KNOWN: [RegExp, string][] = [
   [/after check_in/, 'checkOutAfter'],
   [/^Could not read that post/, 'postUnreadable'],
   [/image is too large/, 'imageTooLarge'],
+  [/file is too large/, 'fileTooLarge'],
   [/^No tips for this place/, 'noTips'],
   [/^Could not read the AI response|^The AI /, 'aiUnavailable'],
   [/part of Nomadu Pro/, 'needsPro'],

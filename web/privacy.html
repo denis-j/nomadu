@@ -12,7 +12,7 @@
   <header>
     <a class="brand" href="/">Nomadu</a>
     <h1>Privacy Policy</h1>
-    <p class="meta">Last updated: December 26, 2026</p>
+    <p class="meta">Last updated: December 28, 2026</p>
   </header>
 
   <p class="lead">Nomadu keeps track of where you have been so you can see your days per country, your visa allowances and your tax exposure. That means it handles personal data, some of it sensitive: your location history, your trips and, if you add them, travel documents. This page says what the app collects, why, where it goes and what you can do about it.</p>
@@ -78,7 +78,7 @@
   <section id="trips">
     <h2>5. Trips, visas, plans and documents</h2>
     <p>Your stays, the visas you enter, the trips you plan (stops, dates, travellers, accommodation options and bookings, notes) are stored on your phone and synced to your account in Cloud Firestore, so they are there on a new phone and on your other devices.</p>
-    <p>Documents you add to a trip, such as passport scans, tickets or booking confirmations, are stored only on your phone. The exception is a trip you share: see the next section.</p>
+    <p>Documents you add to a trip, such as passport scans, tickets or booking confirmations, are stored only on your phone. So is the document of a visa in the visa tracker. The exception is a trip you share: see the next section.</p>
   </section>
 
   <section id="sharing">
@@ -93,6 +93,7 @@
     <p>Some features use Google's Gemini models, called through our own server rather than from your phone:</p>
     <ul>
       <li><strong>Import from screenshots:</strong> the images you choose (for example of a booking or of Google Maps timeline) are sent to extract the stays in them.</li>
+      <li><strong>Reading a visa:</strong> the visa document you upload in the visa tracker, or take over from a trip, is sent to read the country, the dates and the days it allows. It usually also shows your name, passport number and photo; our server does not store the document and passes none of that on to the app.</li>
       <li><strong>City tips:</strong> the name of a city and its country are sent.</li>
       <li><strong>Suggestions for the next stop:</strong> the stops of the trip you are planning are sent.</li>
     </ul>

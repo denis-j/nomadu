@@ -20,6 +20,7 @@ import { EXPENSE_CATEGORIES } from '../../lib/expenseModel';
 import {
   RECEIPT_PROMPT,
   TRIP_EXTRACTION_PROMPT,
+  VISA_PROMPT,
   buildActivitySuggestionPrompt,
   buildCityTipsPrompt,
   buildStopSuggestionPrompt,
@@ -28,6 +29,7 @@ import {
   sanitize,
   type Leg,
 } from './prompts';
+import { coerceVisaReading } from './visaReading';
 import { consumeQuota } from './rateLimit';
 import { cachedCityTips, isPlainPlaceName, knownCity } from './cityTips';
 import { requireAppAccess, revenueCatKey } from './access';
@@ -296,4 +298,36 @@ export const readReceipt = onCall(options, async (request) => {
       confidence,
     },
   };
+});
+
+// ─── Visas ───────────────────────────────────────────────────────────────────
+
+/** A PDF of 10 MB, as base64. A scan is larger than a photo of a receipt, and a document cannot be made smaller on the phone. */
+const MAX_VISA_BASE64_BYTES = 14 * 1024 * 1024;
+
+/** What a visa document allows, for the visa form to start from. The file is read and forgotten; nothing of it is stored or logged. */
+export const readVisa = onCall(options, async (request) => {
+  const uid = requireUid(request);
+  const data = request.data ?? {};
+
+  const fileBase64 = data.fileBase64;
+  if (typeof fileBase64 !== 'string' || fileBase64.length === 0) {
+    throw new HttpsError('invalid-argument', '"fileBase64" is required.');
+  }
+  if (fileBase64.length > MAX_VISA_BASE64_BYTES) {
+    throw new HttpsError('invalid-argument', 'That file is too large to read.');
+  }
+  const mimeType = data.mimeType;
+  if (typeof mimeType !== 'string' || !(mimeType === 'application/pdf' || ALLOWED_MIME.includes(mimeType))) {
+    throw new HttpsError('invalid-argument', 'Only pictures and PDFs can be read.');
+  }
+
+  await requireAppAccess(request, uid, 'readVisa');
+  await consumeQuota(uid, 'readVisa');
+
+  const raw = await generateFromImage(geminiKey.value(), VISA_PROMPT, fileBase64, mimeType);
+  const parsed = extractJsonObject(raw);
+  // Without the answer itself: it is about someone's travel document.
+  if (!parsed) logger.warn('readVisa: no JSON object in response', { length: raw.length });
+  return { visa: coerceVisaReading(parsed) };
 });

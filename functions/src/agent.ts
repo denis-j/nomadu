@@ -235,6 +235,8 @@ async function loadVisas(uid: string): Promise<UserVisa[]> {
         updated_at: null,
         sync_id: d.id,
         deleted: 0,
+        file_name: null,
+        file_mime: null,
       };
     });
 }

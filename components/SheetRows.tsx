@@ -149,26 +149,26 @@ export function StatusChip({
 /**
  * A dashed card where something is not there yet, as a suggested stop is
  * on the itinerary: a plus or an icon, a title, a grey line. Tapping it
- * starts the thing. Without `onPress` it only says what comes first.
+ * starts the thing. Without `onPress` it only says what comes first. With
+ * `onDismiss` it is an offer that a cross takes away.
  */
 export function SlotCard({
   icon,
   title,
   sub,
   onPress,
+  onDismiss,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
   sub?: string;
   onPress?: () => void;
+  onDismiss?: () => void;
 }) {
-  return (
-    <Pressable
-      onPress={onPress ? () => { Haptics.selectionAsync(); onPress(); } : undefined}
-      disabled={!onPress}
-      accessibilityRole={onPress ? 'button' : undefined}
-      style={({ pressed }) => [styles.slot, !onPress && styles.slotMuted, pressed && { opacity: 0.6 }]}
-    >
+  const { t } = useTranslation();
+  const press = onPress ? () => { Haptics.selectionAsync(); onPress(); } : undefined;
+  const body = (
+    <>
       <View style={styles.slotIcon}>
         <Ionicons name={icon} size={20} color={onPress ? Colors.text : Colors.textTertiary} />
       </View>
@@ -176,6 +176,29 @@ export function SlotCard({
         <Text style={[styles.slotTitle, !onPress && styles.slotTitleMuted]}>{title}</Text>
         {sub ? <Text style={styles.linkSub}>{sub}</Text> : null}
       </View>
+    </>
+  );
+  if (onDismiss) {
+    return (
+      // Two buttons side by side: one inside the other is out of reach for VoiceOver.
+      <View style={styles.slot}>
+        <Pressable onPress={press} hitSlop={{ top: 16, bottom: 16, left: 16 }} accessibilityRole="button" style={({ pressed }) => [styles.slotMain, pressed && { opacity: 0.6 }]}>
+          {body}
+        </Pressable>
+        <Pressable onPress={() => { Haptics.selectionAsync(); onDismiss(); }} hitSlop={12} accessibilityRole="button" accessibilityLabel={t('visaDoc.dismiss')}>
+          <Ionicons name="close" size={18} color={Colors.textTertiary} />
+        </Pressable>
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      onPress={press}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      style={({ pressed }) => [styles.slot, !onPress && styles.slotMuted, pressed && { opacity: 0.6 }]}
+    >
+      {body}
     </Pressable>
   );
 }
@@ -246,6 +269,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  slotMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   slotTitle: { ...Typography.titleSmall, fontWeight: '600' },
   slotTitleMuted: { color: Colors.textSecondary },
 });

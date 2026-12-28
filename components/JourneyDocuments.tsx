@@ -26,10 +26,13 @@ export function DocumentsEntryCard({
   journeyId,
   documents: allDocuments,
   travellers,
+  visaCountry,
 }: {
   journeyId: number;
   documents: JourneyDocument[];
   travellers: JourneyTraveller[];
+  /** The country of a stored visa this trip could take over; the page offers it, the line says so. */
+  visaCountry?: string | null;
 }) {
   const { t } = useTranslation();
   const documents = walletDocuments(allDocuments);
@@ -38,7 +41,9 @@ export function DocumentsEntryCard({
     router.push({ pathname: '/(tabs)/(plans)/documents', params: { journeyId: String(journeyId) } });
   };
 
-  const sub = documents.length === 0
+  const sub = visaCountry
+    ? t('visaDoc.addToTrip', { country: visaCountry })
+    : documents.length === 0
     ? t('addStop.documentsSub')
     : summarizeKinds(documents.map((d) => d.kind), t)
       + (travellers.length > 1 ? ` · ${t('docKind.travellers', { count: travellers.length })}` : '');

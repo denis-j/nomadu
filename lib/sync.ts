@@ -528,7 +528,7 @@ export async function pullVisasFromCloud(uid: string): Promise<void> {
       ? data.updated_at.toDate().toISOString()
       : new Date().toISOString();
 
-    await upsertUserVisaFromCloud({
+    const orphan = await upsertUserVisaFromCloud({
       sync_id: docSnap.id,
       country_code: data.country_code,
       label: data.label,
@@ -544,6 +544,7 @@ export async function pullVisasFromCloud(uid: string): Promise<void> {
       local_id: data.local_id ?? null,
       install_id: typeof data.install_id === 'string' ? data.install_id : null,
     });
+    if (orphan) removeDocumentFile(orphan);
   }
   await changed.done();
 }

@@ -11,6 +11,7 @@ import {
 } from './database';
 import { documentsDirectory } from './documents';
 import { reportError } from './monitoring';
+import { getAllUserVisas, getUserVisaBySyncId, setUserVisaFile } from './userVisas';
 
 /**
  * Documents of an account that is not signed in on this phone right now.
@@ -22,8 +23,16 @@ import { reportError } from './monitoring';
  * folder: the file, and next to it `{sync id}.json` with what its row said.
  * No table and no screen knows about it, so the account signed in meanwhile
  * neither sees nor uploads them. Once the owner's trips are back, the sync
- * puts them in place.
+ * puts them in place. The documents of visas (lib/visaFile.ts) wait here the
+ * same way, as `visa-{sync id}.json`.
  */
+
+/** A visa's document as it is set aside. */
+interface StashedVisaFile {
+  visa_sync_id: string;
+  file_name: string;
+  file_mime: string | null;
+}
 
 function stashOf(uid: string): Directory {
   // A Firebase uid is letters and digits; anything else must not become a path.
@@ -37,15 +46,22 @@ function stashOf(uid: string): Directory {
  */
 export async function stashDocuments(uid: string): Promise<void> {
   const documents = await getStashableDocuments();
-  if (documents.length === 0) return;
+  const visaFiles: StashedVisaFile[] = (await getAllUserVisas())
+    .filter((v) => v.file_name && v.sync_id)
+    .map((v) => ({ visa_sync_id: v.sync_id!, file_name: v.file_name!, file_mime: v.file_mime }));
+  if (documents.length === 0 && visaFiles.length === 0) return;
   const dir = stashOf(uid);
   dir.create({ idempotent: true, intermediates: true });
-  for (const d of documents) {
+  const entries = [
+    ...documents.map((d) => ({ note: `${d.sync_id}.json`, d })),
+    ...visaFiles.map((d) => ({ note: `visa-${d.visa_sync_id}.json`, d })),
+  ];
+  for (const { note, d } of entries) {
     try {
       const file = new File(documentsDirectory(), d.file_name);
       const aside = new File(dir, d.file_name);
       if (!file.exists && !aside.exists) continue;
-      new File(dir, `${d.sync_id}.json`).write(JSON.stringify(d));
+      new File(dir, note).write(JSON.stringify(d));
       if (file.exists && !aside.exists) file.move(aside);
     } catch (err) {
       reportError(err, 'documents:stash');
@@ -67,9 +83,9 @@ export async function restoreStashedDocuments(uid: string): Promise<void> {
     // A sync still running for an account that has just been replaced.
     if ((await getMeta(OWNER_KEY)) !== uid) return;
     try {
-      const d = JSON.parse(await entry.text()) as StashedDocument;
+      const d = JSON.parse(await entry.text()) as StashedDocument | StashedVisaFile;
       const aside = new File(dir, d.file_name);
-      if (!(await putBack(d, aside, uid))) continue;
+      if (!('visa_sync_id' in d ? await putVisaFileBack(d, aside) : await putBack(d, aside, uid))) continue;
       if (aside.exists) aside.delete();
       entry.delete();
     } catch (err) {
@@ -103,6 +119,17 @@ async function putBack(d: StashedDocument, aside: File, uid: string): Promise<bo
   const cloudPath = journey.share_code ? null : d.cloud_path;
   const former = d.former_traveller ?? (traveller === undefined ? d.traveller_sync_id : null);
   await insertStashedDocument({ ...d, cloud_path: cloudPath, former_traveller: former }, journey.id, traveller?.id ?? null);
+  return true;
+}
+
+/** False while its visa is not on this phone (yet). */
+async function putVisaFileBack(d: StashedVisaFile, aside: File): Promise<boolean> {
+  const visa = await getUserVisaBySyncId(d.visa_sync_id);
+  if (!visa) return false;
+  // It got another one in the meantime.
+  if (visa.file_name && visa.file_name !== d.file_name) return true;
+  copyBack(aside, d.file_name);
+  await setUserVisaFile(visa.id, { name: d.file_name, mime: d.file_mime });
   return true;
 }
 

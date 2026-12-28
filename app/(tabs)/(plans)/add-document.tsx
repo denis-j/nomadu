@@ -1,10 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import Ionicons from '@expo/vector-icons/Ionicons';
-import { Image } from 'expo-image';
-import * as ImagePicker from 'expo-image-picker';
-import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
 import { FormScrollView } from '../../../components/FormScrollView';
 import { Card, ChoiceRow, SectionLabel, visaFormStyles } from '../../../components/visaForm';
@@ -19,7 +15,10 @@ import {
   travellerLabel,
 } from '../../../lib/database';
 import { useAuth } from '../../../hooks/useAuth';
-import { DOCUMENT_KINDS, DocumentKind, importDocumentFile, isImageMime, kindMeta } from '../../../lib/documents';
+import { DOCUMENT_KINDS, DocumentKind, importDocumentFile, kindMeta } from '../../../lib/documents';
+import { pickFile, type FileSource, type PickedFile } from '../../../lib/pickFile';
+import { FileRow, FileSourceRows } from '../../../components/FileRows';
+import { errorText } from '../../../lib/i18n/errorText';
 import { showToast } from '../../../lib/toast';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -29,12 +28,6 @@ import { track } from '../../../lib/analytics';
 import { FormField } from '../../../components/FormField';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { travellerName } from '../../../lib/i18n/translate';
-
-interface Picked {
-  uri: string;
-  name: string | null;
-  mime: string | null;
-}
 
 /**
  * Add one document to a journey: where it comes from, what it is, whose it is.
@@ -64,7 +57,7 @@ function AddDocumentScreenContent() {
   const { user } = useAuth();
   const [travellers, setTravellers] = useState<JourneyTraveller[]>([]);
   const [owner, setOwner] = useState<{ shared_owner_uid: string | null; shared_owner_name: string | null } | null>(null);
-  const [picked, setPicked] = useState<Picked | null>(null);
+  const [picked, setPicked] = useState<PickedFile | null>(null);
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<DocumentKind>(presetKind);
   const [travellerId, setTravellerId] = useState<number | null>(presetTraveller);
@@ -100,7 +93,7 @@ function AddDocumentScreenContent() {
     );
   };
 
-  const takePicked = (p: Picked) => {
+  const takePicked = (p: PickedFile) => {
     setPicked(p);
     // A sensible name to start from, the extension is noise here. The
     // Android photo picker names files by their media id ("19.png"), which
@@ -109,37 +102,13 @@ function AddDocumentScreenContent() {
     if (!title.trim() && stem && !/^\d+$/.test(stem)) setTitle(stem);
   };
 
-  const fromPhotos = async () => {
-    Haptics.selectionAsync();
-    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
-    if (res.canceled || !res.assets[0]) return;
-    const a = res.assets[0];
-    takePicked({ uri: a.uri, name: a.fileName ?? null, mime: a.mimeType ?? 'image/jpeg' });
-  };
-
-  const fromCamera = async () => {
-    Haptics.selectionAsync();
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) {
-      showToast(t('addDoc.cameraOff'), 'error');
-      return;
+  const pick = async (source: FileSource) => {
+    try {
+      const p = await pickFile(source);
+      if (p) takePicked(p);
+    } catch (err) {
+      showToast(errorText(err, t('addDoc.couldNotOpen')), 'error');
     }
-    const res = await ImagePicker.launchCameraAsync({ quality: 0.9 });
-    if (res.canceled || !res.assets[0]) return;
-    const a = res.assets[0];
-    takePicked({ uri: a.uri, name: a.fileName ?? null, mime: a.mimeType ?? 'image/jpeg' });
-  };
-
-  const fromFiles = async () => {
-    Haptics.selectionAsync();
-    const res = await DocumentPicker.getDocumentAsync({
-      type: ['application/pdf', 'image/*'],
-      copyToCacheDirectory: true,
-      multiple: false,
-    });
-    if (res.canceled || !res.assets[0]) return;
-    const a = res.assets[0];
-    takePicked({ uri: a.uri, name: a.name ?? null, mime: a.mimeType ?? null });
   };
 
   const missing = !picked ? t('addDoc.pickFile') : !title.trim() ? t('addDoc.giveName') : null;
@@ -180,34 +149,7 @@ function AddDocumentScreenContent() {
       <Stack.Screen options={{ title: t('nav.addDocument'), headerRight: () => <HeaderAction onPress={save} label={t('nav.addDocument')} dim={!!missing} busy={saving} /> }} />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('addDoc.file')}</SectionLabel>
-        {picked ? (
-          <Card>
-            <View style={styles.pickedRow}>
-              {isImageMime(picked.mime) ? (
-                <Image source={{ uri: picked.uri }} style={styles.thumb} contentFit="cover" />
-              ) : (
-                <View style={styles.thumbIcon}>
-                  <Ionicons name="document-text-outline" size={22} color={Colors.text} />
-                </View>
-              )}
-              <View style={styles.pickedText}>
-                <Text style={styles.pickedName} numberOfLines={1}>{picked.name ?? t('addDoc.photo')}</Text>
-                <Text style={styles.pickedMime} numberOfLines={1}>{picked.mime ?? 'file'}</Text>
-              </View>
-              <Pressable onPress={() => setPicked(null)} hitSlop={8} accessibilityRole="button" accessibilityLabel={t('addDoc.removeFile')}>
-                <Ionicons name="close-circle" size={22} color={Colors.textTertiary} />
-              </Pressable>
-            </View>
-          </Card>
-        ) : (
-          <Card>
-            <SourceRow icon="images-outline" title={t('addDoc.fromPhotos')} subtitle={t('addDoc.fromPhotosSub')} onPress={fromPhotos} />
-            <View style={styles.separator} />
-            <SourceRow icon="folder-open-outline" title={t('addDoc.fromFiles')} subtitle={t('addDoc.fromFilesSub')} onPress={fromFiles} />
-            <View style={styles.separator} />
-            <SourceRow icon="camera-outline" title={t('addDoc.takePhoto')} subtitle={t('addDoc.takePhotoSub')} onPress={fromCamera} />
-          </Card>
-        )}
+        {picked ? <FileRow file={picked} onRemove={() => setPicked(null)} /> : <FileSourceRows onPick={pick} />}
 
         <SectionLabel>{t('addDoc.name')}</SectionLabel>
         <Card>
@@ -268,47 +210,6 @@ function AddDocumentScreenContent() {
   );
 }
 
-function SourceRow({
-  icon,
-  title,
-  subtitle,
-  onPress,
-}: {
-  icon: keyof typeof Ionicons.glyphMap;
-  title: string;
-  subtitle: string;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.sourceRow, pressed && { opacity: 0.55 }]}>
-      <View style={styles.thumbIcon}>
-        <Ionicons name={icon} size={20} color={Colors.text} />
-      </View>
-      <View style={styles.pickedText}>
-        <Text style={styles.pickedName}>{title}</Text>
-        <Text style={styles.pickedMime}>{subtitle}</Text>
-      </View>
-      <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
-  sourceRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, minHeight: 60 },
-  pickedRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },
-  thumb: { width: 44, height: 44, borderRadius: 10 },
-  thumbIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    borderCurve: 'continuous',
-    backgroundColor: Colors.surfaceSecondary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pickedText: { flex: 1, gap: 1 },
-  pickedName: { ...Typography.titleSmall, fontWeight: '500' },
-  pickedMime: { ...Typography.bodySmall, color: Colors.textSecondary },
-  separator: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0,0,0,0.08)', marginHorizontal: -20 },
   missing: { ...Typography.bodySmall, color: Colors.textSecondary, textAlign: 'center' },
 });

@@ -27,6 +27,7 @@ import RNMapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps
 import * as Haptics from 'expo-haptics';
 import { useJourney } from '../../../hooks/useJourney';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
+import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
 import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { consumePendingActivities, consumePendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
@@ -65,7 +66,7 @@ import { calculateAllVisaStatuses, visaForStop, VisaStatus } from '../../../lib/
 import { getAllUserVisas } from '../../../lib/userVisas';
 import { calculateAllTaxStatuses, TaxStatus } from '../../../lib/taxCalculations';
 import { chainDates, countDays, fromYmd, toYmd, formatDayRange } from '../../../lib/days';
-import { getCountryCode } from '../../../utils/geography';
+import { getCountryCode, getCountryName } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { activeLanguage } from '../../../lib/i18n/locale';
 
@@ -1079,7 +1080,7 @@ function AISuggestionsSection({
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 export default function JourneyDetailScreen() {
-  const { t, language } = useTranslation();
+  const { t, language, countryName } = useTranslation();
   const router = useRouter();
   const { id, travellers: openTravellersParam } = useLocalSearchParams<{ id: string; travellers?: string }>();
   const journeyId = Number(id);
@@ -1089,6 +1090,9 @@ export default function JourneyDetailScreen() {
   const insets = useSafeAreaInsets();
   const headerHeight = insets.top + BAR_H;
   const docs = useJourneyDocuments(journeyId);
+  const { visas: offeredVisas } = useTripVisaSuggestions(journeyId, docs.documents, docs.loaded);
+  const offeredVisaCode = offeredVisas[0]?.country_code ?? null;
+  const offeredVisaCountry = offeredVisaCode ? countryName(getCountryName(offeredVisaCode) ?? offeredVisaCode) : null;
   // A friend's trip: shown as they planned it, nothing here changes it.
   // A friend's trip: followed. The owner can let us plan it too; then it
   // edits like our own, except for who is on it and whether it exists.
@@ -1531,7 +1535,7 @@ export default function JourneyDetailScreen() {
       ) : (
         <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
       )}
-      <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} />
+      <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} visaCountry={offeredVisaCountry} />
       {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
         <EntryCard
           icon="sparkles-outline"
@@ -1560,7 +1564,7 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </View>
-  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses]);
+  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, offeredVisaCountry, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses]);
 
   const chainedSuggestions = useMemo(() => suggestions.map((s) => chainedSuggestion(s, legs)), [suggestions, legs]);
 

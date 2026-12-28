@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -12,6 +12,14 @@ import { Colors } from '../../../constants/colors';
 import { showActionSheet } from '../../../lib/actionSheet';
 import { Typography, FontSize } from '../../../constants/typography';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
+import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
+import { SlotCard } from '../../../components/SheetRows';
+import { formatDay } from '../../../lib/days';
+import { reportError } from '../../../lib/monitoring';
+import { showToast } from '../../../lib/toast';
+import { hasNoExpiry, type UserVisa } from '../../../lib/userVisas';
+import { addVisaToTrip } from '../../../lib/visaFile';
+import { getCountryName } from '../../../utils/geography';
 import {
   addJourneyTraveller,
   deleteJourneyTraveller,
@@ -56,7 +64,7 @@ export default function DocumentsScreen() {
 }
 
 function DocumentsScreenContent() {
-  const { t: tr } = useTranslation();
+  const { t: tr, countryName } = useTranslation();
   const router = useRouter();
   const nav = useNavigation();
   const params = useLocalSearchParams<{ journeyId: string; travellerId?: string }>();
@@ -200,6 +208,38 @@ function DocumentsScreenContent() {
   }
   const empty = loaded && groups.length === 0;
 
+  // A visa of one's own, so not in someone else's tab.
+  const { visas, hide } = useTripVisaSuggestions(journeyId, allDocuments, loaded);
+  const offered = current && current.id !== self?.id ? [] : visas;
+  const visaCountry = (v: UserVisa) => countryName(getCountryName(v.country_code) ?? v.country_code);
+  const adding = useRef(false);
+  const addVisa = async (v: UserVisa) => {
+    if (adding.current) return;
+    adding.current = true;
+    try {
+      await addVisaToTrip(v, journeyId, tr('visaDoc.titleOnTrip', { label: v.label, country: visaCountry(v) }), uid, !!owner);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast(tr('addDoc.added'));
+      await refresh();
+    } catch (err) {
+      reportError(err, 'documents:add-visa');
+      showToast(tr('addDoc.couldNotSave'), 'error');
+    } finally {
+      adding.current = false;
+    }
+  };
+  // On a friend's trip the one who planned it sees it too: that is asked first.
+  const offerVisa = (v: UserVisa) => {
+    if (!owner) {
+      addVisa(v);
+      return;
+    }
+    Alert.alert(tr('visaDoc.shareTitle'), tr('visaDoc.shareBody', { name: owner.shared_owner_name ?? tr('visaDoc.owner') }), [
+      { text: tr('common.cancel'), style: 'cancel' },
+      { text: tr('documents.add'), onPress: () => addVisa(v) },
+    ]);
+  };
+
   return (
     <>
       <Stack.Screen options={{ title: tr('nav.documents') }} />
@@ -221,6 +261,19 @@ function DocumentsScreenContent() {
             ...(owner ? [] : [{ key: 'add', label: tr('documents.add'), icon: 'person-add-outline' as const, onPress: addTraveller }]),
           ]}
         />
+
+        {offered.map((v) => (
+          <SlotCard
+            key={`visa-${v.id}`}
+            icon="document-text-outline"
+            title={tr('visaDoc.addToTrip', { country: visaCountry(v) })}
+            sub={hasNoExpiry(v.valid_to)
+              ? tr('visaDoc.addToTripSub', { label: v.label })
+              : tr('visaDoc.addToTripSubUntil', { label: v.label, date: formatDay(v.valid_to) })}
+            onPress={() => offerVisa(v)}
+            onDismiss={() => hide(v)}
+          />
+        ))}
 
         {empty ? (
           <Starter traveller={current} onPick={(kind) => addDocument(kind)} />

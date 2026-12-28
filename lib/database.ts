@@ -87,7 +87,8 @@ async function inTransaction<T>(work: (tx: SQLite.SQLiteDatabase) => Promise<T>)
 // 8: journey_travellers.renamed.
 // 9: trips.extension.
 // 10: journey_documents.former_traveller.
-const SCHEMA_VERSION = 10;
+// 11: user_visas.file_name, file_mime.
+const SCHEMA_VERSION = 11;
 
 async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // Per connection, so on every open.
@@ -413,6 +414,9 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     // Whose it was (account, else traveller id) once that person is off the
     // trip: without a traveller, but not for everyone.
     ['journey_documents', 'former_traveller TEXT'],
+    // The document of a visa, a file on this phone only (lib/visaFile.ts).
+    ['user_visas', 'file_name TEXT'],
+    ['user_visas', 'file_mime TEXT'],
   ] as const) {
     const cols = (await database.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map((c) => c.name);
     if (!cols.includes(column.split(' ')[0])) await database.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column}`);
@@ -1848,6 +1852,38 @@ export async function addJourneyDocument(input: {
   );
   localChanged();
   return result.lastInsertRowId;
+}
+
+/** A visa among the documents of a trip, with the trip it is on. */
+export interface TripVisaDocument extends JourneyDocument {
+  journey_title: string;
+  /** The countries of its stops, comma separated. */
+  journey_countries: string | null;
+}
+
+/**
+ * The user's own visa documents on trips that are not over: filed under
+ * their name, or for everyone while nobody else is on the trip. A friend's
+ * visa is not one of theirs.
+ */
+export async function getTripVisaDocuments(uid: string | null, today: string): Promise<TripVisaDocument[]> {
+  const database = await getDatabase();
+  return database.getAllAsync<TripVisaDocument>(
+    `SELECT d.*, j.title AS journey_title,
+       (SELECT GROUP_CONCAT(DISTINCT l.country_code) FROM journey_legs l WHERE l.journey_id = j.id) AS journey_countries
+     FROM journey_documents d
+     JOIN journeys j ON j.id = d.journey_id AND j.deleted = 0
+     LEFT JOIN journey_travellers t ON t.id = d.traveller_id
+     WHERE d.kind = 'visa' AND d.former_traveller IS NULL
+       AND COALESCE((SELECT MAX(l.end_date) FROM journey_legs l WHERE l.journey_id = j.id), ?) >= ?
+       AND CASE
+         WHEN d.traveller_id IS NULL THEN (SELECT COUNT(*) FROM journey_travellers x WHERE x.journey_id = j.id) <= 1
+         WHEN j.shared_owner_uid IS NOT NULL THEN t.uid = ?
+         ELSE t.id = (SELECT x.id FROM journey_travellers x WHERE x.journey_id = j.id ORDER BY x.sort_order ASC, x.id ASC LIMIT 1)
+       END
+     ORDER BY d.id DESC`,
+    [today, today, uid],
+  );
 }
 
 /** Removes the row. The caller deletes the file, so the two never drift. */

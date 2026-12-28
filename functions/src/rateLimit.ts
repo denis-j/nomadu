@@ -14,7 +14,7 @@
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 
-export type Operation = 'suggestStops' | 'cityTips' | 'extractTrips' | 'suggestActivities' | 'importActivityLink' | 'readReceipt';
+export type Operation = 'suggestStops' | 'cityTips' | 'extractTrips' | 'suggestActivities' | 'importActivityLink' | 'readReceipt' | 'readVisa';
 
 /** Daily allowance per user. Vision is the expensive one, so it gets the least. */
 const DAILY_LIMIT: Record<Operation, number> = {
@@ -26,6 +26,8 @@ const DAILY_LIMIT: Record<Operation, number> = {
   importActivityLink: 30,
   // One picture each; a day of receipts is a few dozen at most.
   readReceipt: 60,
+  // A traveller has a handful of visas; the rest is trying again.
+  readVisa: 20,
 };
 
 /** Usage docs are only interesting for the day they cover. */

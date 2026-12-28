@@ -1,15 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Image } from 'expo-image';
-import { WebView } from 'react-native-webview';
-import * as Sharing from 'expo-sharing';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { getJourneyDocument, getJourneyTravellers, getJourneyWithLegs, travellerLabel, JourneyDocument } from '../../../lib/database';
-import { documentExists, documentUri, isImageMime, kindMeta } from '../../../lib/documents';
+import { documentExists, kindMeta } from '../../../lib/documents';
+import { FileViewer, shareFile } from '../../../components/FileViewer';
 import { deleteDocumentEverywhere } from '../../../lib/documentSync';
 import { reportError } from '../../../lib/monitoring';
 import { showToast } from '../../../lib/toast';
@@ -21,11 +19,8 @@ import { travellerName } from '../../../lib/i18n/translate';
 import { useAuth } from '../../../hooks/useAuth';
 
 /**
- * One document, full screen.
- *
- * Images render through expo-image; everything else goes to a WebView, which
- * on iOS shows PDFs natively. Share hands the file to the system sheet, which
- * is also how it gets to a companion's phone or a printer at the hotel desk.
+ * One document of a trip, full screen (components/FileViewer.tsx), with whose
+ * it is, sharing and deleting.
  */
 export default function DocumentScreen() {
   const { t } = useTranslation();
@@ -57,14 +52,8 @@ export default function DocumentScreen() {
     });
   }, [params.id, uid, t]);
 
-  const share = async () => {
-    if (!doc) return;
-    Haptics.selectionAsync();
-    if (!(await Sharing.isAvailableAsync())) {
-      showToast(t('document.sharingUnavailable'), 'error');
-      return;
-    }
-    await Sharing.shareAsync(documentUri(doc.file_name), { mimeType: doc.mime ?? undefined });
+  const share = () => {
+    if (doc) shareFile(doc.file_name, doc.mime);
   };
 
   const remove = () => {
@@ -95,7 +84,6 @@ export default function DocumentScreen() {
     ]);
   };
 
-  const uri = doc ? documentUri(doc.file_name) : null;
   const meta = doc ? kindMeta(doc.kind) : null;
 
   if (gone) return <MissingRoute title={t('document.title')} message={t('document.gone')} />;
@@ -120,38 +108,7 @@ export default function DocumentScreen() {
         }}
       />
       <View style={styles.container}>
-        {!doc ? null : missing ? (
-          <View style={styles.centered}>
-            <Ionicons name="alert-circle-outline" size={36} color={Colors.textTertiary} />
-            <Text style={styles.missingTitle}>{t('document.fileGone')}</Text>
-            <Text style={styles.missingSub}>
-              {t('document.fileGoneSub')}
-            </Text>
-          </View>
-        ) : isImageMime(doc.mime) ? (
-          // Pinch to zoom: at the gate the QR code has to be big.
-          <ScrollView
-            style={styles.image}
-            contentContainerStyle={styles.zoomContent}
-            maximumZoomScale={5}
-            minimumZoomScale={1}
-            bouncesZoom
-            centerContent
-            showsHorizontalScrollIndicator={false}
-            showsVerticalScrollIndicator={false}
-          >
-            <Image source={{ uri: uri! }} style={styles.image} contentFit="contain" />
-          </ScrollView>
-        ) : (
-          <WebView
-            source={{ uri: uri! }}
-            style={styles.web}
-            originWhitelist={['*']}
-            allowFileAccess
-            allowFileAccessFromFileURLs
-            allowingReadAccessToURL={uri!.slice(0, uri!.lastIndexOf('/'))}
-          />
-        )}
+        {doc && <FileViewer fileName={doc.file_name} mime={doc.mime} missing={missing} />}
         {doc && meta && !missing && (
           <View style={styles.caption}>
             <View style={[styles.kindPill, { backgroundColor: meta.color }]}>
@@ -171,9 +128,6 @@ export default function DocumentScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
-  image: { flex: 1 },
-  zoomContent: { flex: 1 },
-  web: { flex: 1, backgroundColor: Colors.background },
   caption: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -193,7 +147,4 @@ const styles = StyleSheet.create({
   },
   kindPillText: { fontSize: FontSize.caption2, fontWeight: '700', color: '#fff', letterSpacing: 0.2 },
   captionText: { ...Typography.bodySmall, color: Colors.textSecondary },
-  centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 8 },
-  missingTitle: { ...Typography.titleSmall },
-  missingSub: { ...Typography.bodySmall, color: Colors.textSecondary, textAlign: 'center' },
 });

@@ -211,7 +211,7 @@ describe('the United Arab Emirates', () => {
 const visa = (over: Partial<UserVisa>): UserVisa => ({
   id: 1, country_code: 'FR', label: 'Schengen C', valid_from: '2026-06-01', valid_to: '2027-05-31',
   max_days_per_stay: null, max_days_per_window: 90, window_days: 180, entries_allowed: 'multiple',
-  notes: null, created_at: '', updated_at: null, sync_id: null, deleted: 0, ...over,
+  notes: null, created_at: '', updated_at: null, sync_id: null, deleted: 0, file_name: null, file_mime: null, ...over,
 });
 const nationalVisa = (over: Partial<UserVisa>) => visa({ label: 'Type D', max_days_per_window: null, window_days: null, ...over });
 

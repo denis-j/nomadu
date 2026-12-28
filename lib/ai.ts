@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FunctionsError, httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 import type { ActivityCategory, ActivitySource } from './activityModel';
+import type { VisaReading } from './visaDocuments';
 import { activeLanguage } from './i18n/locale';
 
 /**
@@ -165,6 +166,18 @@ export interface ReceiptReading {
 export async function readReceipt(imageBase64: string, mimeType = 'image/jpeg'): Promise<ReceiptReading | null> {
   const { receipt } = await call<{ imageBase64: string; mimeType: string }, { receipt: ReceiptReading | null }>('readReceipt', { imageBase64, mimeType });
   return receipt;
+}
+
+// ─── Visas ───────────────────────────────────────────────────────────────────
+
+/**
+ * What a visa document allows: country, dates, days and entries, for the visa
+ * form to start from. Null when there is no visa on it. The server keeps
+ * neither the file nor what it says.
+ */
+export async function readVisa(fileBase64: string, mimeType: string): Promise<VisaReading | null> {
+  const { visa } = await call<{ fileBase64: string; mimeType: string }, { visa: VisaReading | null }>('readVisa', { fileBase64, mimeType });
+  return visa;
 }
 
 // ─── Activities ──────────────────────────────────────────────────────────────

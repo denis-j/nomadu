@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { MenuView } from '@react-native-menu/menu';
 import * as Haptics from 'expo-haptics';
+import { Colors } from '../constants/colors';
 
 export interface DropdownOption {
   id: string;
@@ -50,6 +51,8 @@ export function Dropdown({
         title: o.label,
         subtitle: o.subtitle,
         image: o.icon,
+        // Without a color the menu draws the symbol transparent.
+        imageColor: o.destructive ? Colors.error : Colors.text,
         state: value === o.id ? 'on' : 'off',
         attributes: { destructive: o.destructive, disabled: o.disabled },
       }))}

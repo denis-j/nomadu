@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { phone } from './fakePhone';
-import { getAllJourneys, getAllTripsRaw, getJourneyDocuments, getJourneyTravellers, renameJourneyTraveller, updateTripEndDate, upsertJourneyFromCloud, upsertTripFromCloud } from '../../lib/database';
+import { getDatabase, getAllJourneys, getAllTripsRaw, getJourneyDocuments, getJourneyTravellers, getTripVisaDocuments, renameJourneyTraveller, updateTripEndDate, upsertJourneyFromCloud, upsertTripFromCloud } from '../../lib/database';
+import { getUserVisaBySyncId, insertUserVisa, setUserVisaFile, updateUserVisa, getUserVisaById, upsertUserVisaFromCloud } from '../../lib/userVisas';
 
 /** The tables of a trip and of the timeline as version 7 made them, with one of each in them. */
 const VERSION_7 = `
@@ -36,6 +37,14 @@ const VERSION_7 = `
     kind TEXT NOT NULL, title TEXT NOT NULL, file_name TEXT NOT NULL, mime TEXT, created_at TEXT DEFAULT (datetime('now')),
     sync_id TEXT, uploader_uid TEXT, cloud_path TEXT, updated_at TEXT
   );
+  CREATE TABLE user_visas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, country_code TEXT NOT NULL, label TEXT NOT NULL,
+    valid_from TEXT NOT NULL, valid_to TEXT NOT NULL, max_days_per_stay INTEGER, max_days_per_window INTEGER, window_days INTEGER,
+    entries_allowed TEXT NOT NULL DEFAULT 'multiple', notes TEXT, created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT, sync_id TEXT, deleted INTEGER DEFAULT 0
+  );
+  INSERT INTO user_visas (id, country_code, label, valid_from, valid_to, updated_at, sync_id)
+    VALUES (1, 'VN', 'E-visa', '2027-01-10', '2027-04-09', '2026-12-01T10:00:00.000Z', 'v1');
   INSERT INTO trips (id, city, country, country_code, start_date, end_date, days, sync_id, updated_at)
     VALUES (1, 'Berlin', 'Germany', 'DE', '2026-12-18', '2026-12-21', 4, 'b1', '2026-12-21 10:00:00');
   INSERT INTO journeys (id, title, sync_id, updated_at) VALUES (1, 'Vietnam', 'j1', '2026-09-01 10:00:00');
@@ -76,4 +85,49 @@ test('and its running stay goes on, with a correction made elsewhere taken in', 
   });
   const [stay] = await getAllTripsRaw();
   assert.deepEqual([stay.city, stay.end_date, stay.days], ['Potsdam', '2026-12-22', 5]);
+});
+
+test('a visa from before keeps its data and can hold a document, which no sync touches', async () => {
+  assert.equal((await getUserVisaBySyncId('v1'))!.file_name, null);
+  await setUserVisaFile(1, { name: 'visa.pdf', mime: 'application/pdf' });
+  const cloud = {
+    sync_id: 'v1', country_code: 'VN', valid_from: '2027-01-10', valid_to: '2027-04-09',
+    max_days_per_stay: null, max_days_per_window: null, window_days: null, entries_allowed: 'multiple' as const, notes: null,
+  };
+  assert.equal(await upsertUserVisaFromCloud({ ...cloud, label: 'Renamed', updated_at: '2098-01-01T00:00:00.000Z', deleted: false }), null);
+  const visa = (await getUserVisaById(1))!;
+  assert.deepEqual([visa.label, visa.file_name, visa.file_mime], ['Renamed', 'visa.pdf', 'application/pdf']);
+  // Deleted on another phone: the row goes, and its file is named so it can go too.
+  assert.equal(await upsertUserVisaFromCloud({ ...cloud, label: 'Renamed', updated_at: '2099-01-01T00:00:00.000Z', deleted: true }), 'visa.pdf');
+  assert.equal(await getUserVisaById(1), null);
+});
+
+test('editing a visa keeps its document', async () => {
+  const id = await insertUserVisa({ country_code: 'TH', label: 'DTV', valid_from: '2027-01-01', valid_to: '2031-12-31' });
+  await setUserVisaFile(id, { name: 'dtv.jpg', mime: 'image/jpeg' });
+  await updateUserVisa(id, { country_code: 'TH', label: 'DTV 2', valid_from: '2027-01-01', valid_to: '2031-12-31' });
+  assert.equal((await getUserVisaById(id))!.file_name, 'dtv.jpg');
+});
+
+test('visas on trips: only the own ones, and only while the trip is not over', async () => {
+  const today = '2026-12-28';
+  const database = (await getDatabase()) as unknown as { execAsync: (sql: string) => Promise<void> };
+  await database.execAsync(`
+    INSERT INTO journeys (id, title, sync_id, shared_owner_uid) VALUES (10, 'Mine', 'j10', NULL), (11, 'Over', 'j11', NULL), (12, 'Theirs', 'j12', 'ben'), (13, 'Alone', 'j13', NULL), (14, 'Together', 'j14', NULL);
+    INSERT INTO journey_legs (journey_id, city, country, country_code, start_date, end_date, sync_id) VALUES
+      (10, 'Hanoi', 'Vietnam', 'VN', '2027-01-20', '2027-02-01', 'l1'), (10, 'Hue', 'Vietnam', 'VN', '2027-02-01', '2027-02-05', 'l2'),
+      (11, 'Hanoi', 'Vietnam', 'VN', '2026-01-20', '2026-02-01', 'l3'), (12, 'Hanoi', 'Vietnam', 'VN', '2027-01-20', '2027-02-01', 'l4');
+    INSERT INTO journey_travellers (id, journey_id, name, sort_order, sync_id, uid) VALUES
+      (100, 10, 'You', 0, 't100', NULL), (101, 10, 'Ben', 1, 't101', 'ben'), (110, 11, 'You', 0, 't110', NULL),
+      (120, 12, 'Ben', 0, 't120', 'ben'), (121, 12, 'Me', 1, 't121', 'me'), (130, 13, 'You', 0, 't130', NULL),
+      (140, 14, 'You', 0, 't140', NULL), (141, 14, 'Ben', 1, 't141', NULL);
+    INSERT INTO journey_documents (journey_id, traveller_id, kind, title, file_name, sync_id) VALUES
+      (10, 100, 'visa', 'mine', 'a', 'd100'), (10, 101, 'visa', 'of a friend', 'b', 'd101'), (10, 100, 'ticket', 'no visa', 'c', 'd102'),
+      (11, 110, 'visa', 'over', 'd', 'd103'), (12, 120, 'visa', 'of the owner', 'e', 'd104'), (12, 121, 'visa', 'mine on theirs', 'f', 'd105'),
+      (13, NULL, 'visa', 'alone, for everyone', 'g', 'd106'), (14, NULL, 'visa', 'for everyone', 'h', 'd107');
+  `);
+  const found = await getTripVisaDocuments('me', today);
+  assert.deepEqual(found.map((d) => d.title).sort(), ['alone, for everyone', 'mine', 'mine on theirs']);
+  const mine = found.find((d) => d.title === 'mine')!;
+  assert.deepEqual([mine.journey_title, mine.journey_countries], ['Mine', 'VN']);
 });

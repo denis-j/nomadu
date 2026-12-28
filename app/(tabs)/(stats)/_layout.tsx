@@ -29,6 +29,15 @@ export default function StatsStack() {
           contentStyle: { backgroundColor: sheetBackground },
         }}
       />
+      <Stack.Screen
+        name="visa-file"
+        options={{
+          presentation: sheetWithHeader,
+          sheetGrabberVisible: true,
+          headerBackButtonDisplayMode: 'minimal',
+          contentStyle: { backgroundColor: sheetBackground },
+        }}
+      />
       {/* Three-step add flow. Its own stack supplies the per-step headers,
           so the sheet itself shows none. Same setup as the trip-create sheet. */}
       <Stack.Screen

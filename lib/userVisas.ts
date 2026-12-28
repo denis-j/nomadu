@@ -51,6 +51,9 @@ export interface UserVisa {
   updated_at: string | null;
   sync_id: string | null;
   deleted: number;
+  /** Its document, a file on this phone only (lib/visaFile.ts). Not synced: another phone has the visa without it. */
+  file_name: string | null;
+  file_mime: string | null;
 }
 
 export interface UserVisaInput {
@@ -144,10 +147,25 @@ export async function getUserVisaById(id: number): Promise<UserVisa | null> {
   );
 }
 
+/**
+ * Which file belongs to the visa. The caller owns the bytes. `updated_at`
+ * stays: nothing of this is synced, and a push would only win over an edit
+ * made elsewhere.
+ */
+export async function setUserVisaFile(id: number, file: { name: string; mime: string | null } | null): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync('UPDATE user_visas SET file_name = ?, file_mime = ? WHERE id = ?', [file?.name ?? null, file?.mime ?? null, id]);
+}
+
+export async function getUserVisaBySyncId(syncId: string): Promise<UserVisa | null> {
+  const db = await getDatabase();
+  return db.getFirstAsync<UserVisa>('SELECT * FROM user_visas WHERE sync_id = ? AND deleted = 0', [syncId]);
+}
+
 export async function markUserVisaDeleted(id: number): Promise<void> {
   const db = await getDatabase();
   await db.runAsync(
-    `UPDATE user_visas SET deleted = 1, updated_at = ? WHERE id = ?`,
+    `UPDATE user_visas SET deleted = 1, file_name = NULL, file_mime = NULL, updated_at = ? WHERE id = ?`,
     [nowIso(), id],
   );
   syncExpiryReminders();
@@ -181,7 +199,11 @@ export async function setUserVisaSyncId(id: number, syncId: string): Promise<voi
   await db.runAsync(`UPDATE user_visas SET sync_id = ? WHERE id = ?`, [syncId, id]);
 }
 
-/** Last-write-wins merge of one cloud document into the local table. */
+/**
+ * Last-write-wins merge of one cloud document into the local table. Returns
+ * the file of a visa that was deleted on another phone, for the caller to
+ * remove; null otherwise.
+ */
 export async function upsertUserVisaFromCloud(visa: {
   sync_id: string;
   country_code: string;
@@ -197,7 +219,7 @@ export async function upsertUserVisaFromCloud(visa: {
   deleted: boolean;
   local_id?: number | null;
   install_id?: string | null;
-}): Promise<void> {
+}): Promise<string | null> {
   const db = await getDatabase();
 
   const existing = await db.getFirstAsync<UserVisa>(
@@ -206,11 +228,12 @@ export async function upsertUserVisaFromCloud(visa: {
   );
 
   if (existing) {
-    if (localIsNewer(existing.updated_at, visa.updated_at)) return;
+    if (localIsNewer(existing.updated_at, visa.updated_at)) return null;
     // `updated_at IS`: only the row as it was read. Edited here in the
     // meantime, the edit stays and goes out with the push.
     if (visa.deleted) {
-      await db.runAsync(`DELETE FROM user_visas WHERE sync_id = ? AND updated_at IS ?`, [visa.sync_id, existing.updated_at]);
+      const gone = await db.runAsync(`DELETE FROM user_visas WHERE sync_id = ? AND updated_at IS ?`, [visa.sync_id, existing.updated_at]);
+      if (gone.changes > 0) return existing.file_name;
     } else {
       await db.runAsync(
         `UPDATE user_visas SET
@@ -241,7 +264,7 @@ export async function upsertUserVisaFromCloud(visa: {
           ],
         )
       : null;
-    if (adopted && adopted.changes > 0) return;
+    if (adopted && adopted.changes > 0) return null;
 
     await db.runAsync(
       // OR IGNORE for the same reason as trips: the unique index on sync_id
@@ -258,6 +281,7 @@ export async function upsertUserVisaFromCloud(visa: {
       ],
     );
   }
+  return null;
 }
 
 /**

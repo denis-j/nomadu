@@ -64,6 +64,8 @@ export interface VisaStatus {
   usagePeriod: string;
   /** User-visas only: how many entries the visa permits. */
   entriesAllowed?: EntriesAllowed;
+  /** User-visas only: its document is on this phone (lib/visaFile.ts). */
+  hasFile?: boolean;
   /** User-visas only: a single-entry visa that was spent by leaving the country. */
   singleEntryUsed?: boolean;
 }
@@ -526,6 +528,7 @@ function buildUserVisaStatus(
     validUntil: uv.valid_to,
     ...(coversSchengen ? { coversSchengen: true } : {}),
     entriesAllowed: uv.entries_allowed,
+    ...(uv.file_name ? { hasFile: true } : {}),
     ...(singleEntryUsed ? { singleEntryUsed: true } : {}),
     ...(stay && stay.leftOn
       ? { lastStayDays: stay.lastStayDays, leftOn: stay.leftOn }

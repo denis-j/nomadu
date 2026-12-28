@@ -16,6 +16,14 @@ import { hasNoExpiry } from '../../../lib/userVisas';
 import { getCountryName } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { EmptyState } from '../../../components/EmptyState';
+import { Dropdown } from '../../../components/Dropdown';
+import { SlotCard } from '../../../components/SheetRows';
+import { useVisasFromTrips } from '../../../hooks/useVisaSuggestions';
+import { showActionSheet } from '../../../lib/actionSheet';
+import { errorText } from '../../../lib/i18n/errorText';
+import { pickFile, type FileSource } from '../../../lib/pickFile';
+import { showToast } from '../../../lib/toast';
+import { setPendingVisaFile, VISA_PHOTO_QUALITY } from '../../../lib/visaFile';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
@@ -59,7 +67,7 @@ function useVisaName() {
   return (visa: VisaStatus) => (visa.destinationCode === 'SCHENGEN' ? t('visa.schengen') : countryName(visa.destination));
 }
 
-function VisaCard({ visa, onPress }: { visa: VisaStatus; onPress?: () => void }) {
+function VisaCard({ visa, onPress, onOpenFile }: { visa: VisaStatus; onPress?: () => void; onOpenFile?: () => void }) {
   const { t } = useTranslation();
   const nameOf = useVisaName();
   const status = { label: getStatusLabel(visa, t), color: getStatusColor(visa.status) };
@@ -69,6 +77,20 @@ function VisaCard({ visa, onPress }: { visa: VisaStatus; onPress?: () => void })
   const card = (children: React.ReactNode) => (
     <TrackerCard code={visa.destinationCode} name={nameOf(visa)} subtitle={subtitle} status={status} onPress={onPress}>
       {children}
+      {visa.hasFile && onOpenFile && (
+        <Pressable
+          hitSlop={6}
+          accessibilityRole="button"
+          onPress={(e) => {
+            e.stopPropagation?.();
+            onOpenFile();
+          }}
+          style={styles.fileLink}
+        >
+          <Ionicons name="document-text-outline" size={14} color={Colors.textSecondary} />
+          <Text style={styles.sourceLink}>{t('visaDoc.open')}</Text>
+        </Pressable>
+      )}
     </TrackerCard>
   );
 
@@ -223,36 +245,86 @@ export default function VisaScreen() {
   const router = useRouter();
   const navigation = useNavigation();
 
-  // Adding walks the three-step flow; editing opens the single-screen form.
-  const goToAdd = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.push('/(tabs)/(stats)/visa-new/country');
+  const fromTrips = useVisasFromTrips();
+
+  // The document first, the form after, with what it says filled in.
+  const goToFile = useCallback(async (source: FileSource, country?: string) => {
+    try {
+      const picked = await pickFile(source, VISA_PHOTO_QUALITY);
+      if (!picked) return;
+      setPendingVisaFile(picked);
+      router.push({ pathname: '/(tabs)/(stats)/visa-edit', params: { fromFile: '1', ...(country ? { country } : {}) } });
+    } catch (err) {
+      showToast(errorText(err, t('addDoc.couldNotOpen')), 'error');
+    }
+  }, [router, t]);
+
+  // By hand, adding walks the three-step flow; editing opens the single-screen
+  // form. A card of a country already answers the first step.
+  const goToManual = useCallback((countryCode?: string) => {
+    if (!countryCode) {
+      router.push('/(tabs)/(stats)/visa-new/country');
+      return;
+    }
+    router.push({
+      pathname: '/(tabs)/(stats)/visa-new/stay',
+      params: { code: countryCode, name: getCountryName(countryCode) ?? countryCode },
+    });
   }, [router]);
+
+  const goToAdd = useCallback((countryCode?: string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    showActionSheet(
+      {
+        title: t('visaDoc.addTitle'),
+        message: t('visaDoc.addHint'),
+        options: [t('visaDoc.fromFiles'), t('visaDoc.fromPhotos'), t('visaDoc.takePhoto'), t('visaDoc.manual'), t('common.cancel')],
+        cancelButtonIndex: 4,
+      },
+      (i) => {
+        if (i === 0) goToFile('files', countryCode);
+        else if (i === 1) goToFile('photos', countryCode);
+        else if (i === 2) goToFile('camera', countryCode);
+        else if (i === 3) goToManual(countryCode);
+      },
+    );
+  }, [goToFile, goToManual, t]);
 
   const goToEdit = useCallback((id: number) => {
     Haptics.selectionAsync();
     router.push(`/(tabs)/(stats)/visa-edit?id=${id}`);
   }, [router]);
 
-  // Tapping an auto-rule card already answers step one, so skip straight to it.
-  const goToOverride = useCallback((countryCode: string) => {
-    Haptics.selectionAsync();
-    const name = getCountryName(countryCode) ?? countryCode;
+  const goToTripDocument = useCallback((d: (typeof fromTrips.documents)[number]) => {
+    // The trip's country, for when the document cannot be read; with several it could be any.
+    const countries = d.journey_countries?.split(',') ?? [];
     router.push({
-      pathname: '/(tabs)/(stats)/visa-new/stay',
-      params: { code: countryCode, name },
+      pathname: '/(tabs)/(stats)/visa-edit',
+      params: { documentId: String(d.id), ...(countries.length === 1 ? { country: countries[0] } : {}) },
     });
   }, [router]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <Pressable hitSlop={12} onPress={goToAdd} accessibilityRole="button" accessibilityLabel={t('visa.addVisa')}>
-          <Ionicons name="add" size={26} color={Colors.text} />
-        </Pressable>
+        <Dropdown
+          right
+          title={t('visaDoc.addHint')}
+          options={[
+            { id: 'files', label: t('visaDoc.fromFiles'), icon: 'doc' },
+            { id: 'photos', label: t('visaDoc.fromPhotos'), icon: 'photo.on.rectangle' },
+            { id: 'camera', label: t('visaDoc.takePhoto'), icon: 'camera' },
+            { id: 'manual', label: t('visaDoc.manual'), icon: 'square.and.pencil' },
+          ]}
+          onPick={(id) => (id === 'manual' ? goToManual() : goToFile(id as FileSource))}
+        >
+          <View accessibilityRole="button" accessibilityLabel={t('visa.addVisa')} style={styles.addButton}>
+            <Ionicons name="add" size={26} color={Colors.text} />
+          </View>
+        </Dropdown>
       ),
     });
-  }, [navigation, goToAdd, t]);
+  }, [navigation, goToManual, goToFile, t]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -280,13 +352,13 @@ export default function VisaScreen() {
     );
   }
 
-  if (visaStatuses.length === 0) {
+  if (visaStatuses.length === 0 && fromTrips.documents.length === 0) {
     return (
       <EmptyState
         icons={[{ name: 'calendar', color: '#A6B4C2' }, { name: 'document-text', color: '#4DC1FF' }, { name: 'airplane', color: '#A6B4C2' }]}
         title={t('visa.noVisasTitle')}
         subtitle={t('visa.noVisasSubtitle')}
-        primary={{ label: t('visa.addVisa'), icon: 'add-circle-outline', onPress: goToAdd }}
+        primary={{ label: t('visa.addVisa'), icon: 'add-circle-outline', onPress: () => goToAdd() }}
       />
     );
   }
@@ -305,11 +377,12 @@ export default function VisaScreen() {
       visa={visa}
       onPress={visa.isUserVisa && visa.userVisaId
         ? () => goToEdit(visa.userVisaId!)
-        : visa.status === 'visa_needed'
-          ? goToAdd
-          : visa.destinationCode !== 'SCHENGEN'
-            ? () => goToOverride(visa.destinationCode)
+        : visa.destinationCode !== 'SCHENGEN'
+          ? () => goToAdd(visa.destinationCode)
+          : visa.status === 'visa_needed'
+            ? () => goToAdd()
             : undefined}
+      onOpenFile={visa.userVisaId ? () => router.push({ pathname: '/(tabs)/(stats)/visa-file', params: { id: String(visa.userVisaId) } }) : undefined}
     />
   );
 
@@ -324,6 +397,17 @@ export default function VisaScreen() {
         country={countryName(citizenshipCountry)}
         onPress={() => router.push('/(tabs)/(stats)/passport')}
       />
+
+      {fromTrips.documents.map((d) => (
+        <SlotCard
+          key={`trip-${d.id}`}
+          icon="document-text-outline"
+          title={t('visaDoc.fromTrip', { trip: d.journey_title })}
+          sub={t('visaDoc.fromTripSub', { title: d.title })}
+          onPress={() => goToTripDocument(d)}
+          onDismiss={() => fromTrips.hide(d)}
+        />
+      ))}
 
       {active.map(renderCard)}
 
@@ -405,6 +489,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+  addButton: { padding: 4 },
+  fileLink: { flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start' },
   ctaInner: { justifyContent: 'center' },
   ctaText: { ...Typography.button, fontWeight: '700', color: Colors.cloudyButtonText },
   sectionHeader: {
