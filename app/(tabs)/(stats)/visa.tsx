@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ActivityIndicator, Linking, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { formatDay } from '../../../lib/days';
+import { formatDay, formatDaySmart } from '../../../lib/days';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { useNavigation, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -17,7 +17,7 @@ import { getCountryName } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { EmptyState } from '../../../components/EmptyState';
 import { Dropdown } from '../../../components/Dropdown';
-import { SlotCard } from '../../../components/SheetRows';
+import { OfferCard } from '../../../components/SheetRows';
 import { useVisasFromTrips } from '../../../hooks/useVisaSuggestions';
 import { showActionSheet } from '../../../lib/actionSheet';
 import { errorText } from '../../../lib/i18n/errorText';
@@ -44,10 +44,20 @@ function getStatusLabel(visa: VisaStatus, t: TFunc): string {
     case 'exceeded': return t('visa.statusExceeded');
     case 'critical': return t('visa.statusCritical');
     case 'warning': return t('visa.statusWarning');
-    case 'ok': return t('visa.statusOk');
+    // "OK" said nothing: is it running, does it start later, or is this just a rule with days to spare?
+    case 'ok':
+      if (!visa.isUserVisa) return t('visa.statusWithin');
+      return visa.validFrom && visa.validFrom > todayStr()
+        ? t('visa.statusFrom', { date: formatDaySmart(visa.validFrom) })
+        : t('visa.statusValid');
     case 'visa_needed': return t('visa.statusVisaNeeded');
     case 'expired': return t('visa.statusExpired');
   }
+}
+
+/** The one country of a trip, null when it has several and it could be any. */
+function onlyCountry(codes: string | null): string | null {
+  return codes && !codes.includes(',') ? codes : null;
 }
 
 function getStatusColor(status: VisaStatus['status']): string {
@@ -297,10 +307,10 @@ export default function VisaScreen() {
 
   const goToTripDocument = useCallback((d: (typeof fromTrips.documents)[number]) => {
     // The trip's country, for when the document cannot be read; with several it could be any.
-    const countries = d.journey_countries?.split(',') ?? [];
+    const country = onlyCountry(d.journey_countries);
     router.push({
       pathname: '/(tabs)/(stats)/visa-edit',
-      params: { documentId: String(d.id), ...(countries.length === 1 ? { country: countries[0] } : {}) },
+      params: { documentId: String(d.id), ...(country ? { country } : {}) },
     });
   }, [router]);
 
@@ -399,11 +409,12 @@ export default function VisaScreen() {
       />
 
       {fromTrips.documents.map((d) => (
-        <SlotCard
+        <OfferCard
           key={`trip-${d.id}`}
-          icon="document-text-outline"
-          title={t('visaDoc.fromTrip', { trip: d.journey_title })}
-          sub={t('visaDoc.fromTripSub', { title: d.title })}
+          code={onlyCountry(d.journey_countries)}
+          title={t('visaDoc.fromTrip')}
+          sub={t('visaDoc.fromTripSub', { trip: d.journey_title })}
+          action={t('visaDoc.takeOver')}
           onPress={() => goToTripDocument(d)}
           onDismiss={() => fromTrips.hide(d)}
         />

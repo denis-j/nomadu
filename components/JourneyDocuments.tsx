@@ -3,6 +3,7 @@ import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import { Flag } from './Flag';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
 import type { JourneyDocument, JourneyTraveller } from '../lib/database';
@@ -27,12 +28,14 @@ export function DocumentsEntryCard({
   documents: allDocuments,
   travellers,
   visaCountry,
+  visaCode,
 }: {
   journeyId: number;
   documents: JourneyDocument[];
   travellers: JourneyTraveller[];
   /** The country of a stored visa this trip could take over; the page offers it, the line says so. */
   visaCountry?: string | null;
+  visaCode?: string | null;
 }) {
   const { t } = useTranslation();
   const documents = walletDocuments(allDocuments);
@@ -48,7 +51,7 @@ export function DocumentsEntryCard({
     : summarizeKinds(documents.map((d) => d.kind), t)
       + (travellers.length > 1 ? ` · ${t('docKind.travellers', { count: travellers.length })}` : '');
 
-  return <EntryCard icon="documents-outline" title={t('nav.documents')} sub={sub} count={documents.length} onPress={open} />;
+  return <EntryCard icon="documents-outline" flag={visaCountry ? visaCode : null} title={t('nav.documents')} sub={sub} count={documents.length} onPress={open} />;
 }
 
 /**
@@ -57,12 +60,15 @@ export function DocumentsEntryCard({
  */
 export function EntryCard({
   icon,
+  flag,
   title,
   sub,
   count,
   onPress,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
+  /** A country in place of the icon, while the page behind it offers its visa. */
+  flag?: string | null;
   title: string;
   sub: string;
   count: number;
@@ -72,7 +78,7 @@ export function EntryCard({
     <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.7 }}>
       <Glass {...glassProps} style={[styles.card, !hasGlass && styles.cardFallback]}>
         <View style={styles.icon}>
-          <Ionicons name={icon} size={20} color={Colors.text} />
+          {flag ? <Flag code={flag} size={17} /> : <Ionicons name={icon} size={20} color={Colors.text} />}
         </View>
         <View style={styles.text}>
           <Text style={styles.title}>{title}</Text>

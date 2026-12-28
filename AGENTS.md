@@ -124,6 +124,8 @@ variant, and do not restyle one locally.
   input or a note that only serves the content is hidden until there is content. The only
   exception is `inline`, when real content follows it on the page. Dashed
   `SlotCard`s for suggested items and one-line "no results" in a search are not empty states.
+- **An offer the app can fill with one tap is `OfferCard`** (`components/SheetRows.tsx`): flag, two
+  short lines, black button, cross. A dashed `SlotCard` is for what the user still has to bring.
 
 ## Secrets & env
 

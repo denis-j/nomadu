@@ -1,8 +1,8 @@
 import { Trip } from './database';
-import { EU_EEA_CH_CITIZENS, SCHENGEN_COUNTRIES, getApplicableRules, getRuleForCitizen } from '../constants/visaRules';
+import { EU_EEA_CH_CITIZENS, SCHENGEN_COUNTRIES, getApplicableRules } from '../constants/visaRules';
 import { countryCodeToFlag } from './geocoding';
 import { getCountryName } from '../utils/geography';
-import { countDays, eachDay, toYmd } from './days';
+import { eachDay, toYmd } from './days';
 import type { EntriesAllowed, UserVisa } from './userVisas';
 
 /**
@@ -148,7 +148,7 @@ export function countDaysInRollingWindow(
  * warning. A visa the user entered with its own 90/180 window is a
  * short-stay visa and is left out of this.
  */
-function nationalVisaCover(userVisas: UserVisa[]): (countryCode: string, ymd: string) => boolean {
+export function nationalVisaCover(userVisas: UserVisa[]): (countryCode: string, ymd: string) => boolean {
   const ranges = userVisas
     .filter((uv) => !uv.deleted && !(uv.max_days_per_window && uv.window_days))
     .map((uv) => ({ code: uv.country_code, from: uv.valid_from, to: uv.valid_to }));
@@ -164,7 +164,7 @@ const SCHENGEN_WINDOW_DAYS = 180;
  * counted there. Without a limit, or with one per stay or per year, the visa
  * is a national one and only concerns its own country.
  */
-function isSchengenShortStay(uv: UserVisa): boolean {
+export function isSchengenShortStay(uv: UserVisa): boolean {
   return (
     (SCHENGEN_COUNTRIES as readonly string[]).includes(uv.country_code) &&
     uv.window_days === SCHENGEN_WINDOW_DAYS &&
@@ -680,87 +680,4 @@ export function visaWhileIn(countryCode: string, statuses: VisaStatus[], refDate
   return running.find((v) => v.isUserVisa && v.destinationCode === countryCode)
     ?? running.find((v) => v.destinationCode === (inSchengen ? 'SCHENGEN' : countryCode))
     ?? null;
-}
-
-/** What to say about the visa at one planned stop. */
-export interface StopVisa {
-  /**
-   * `needed`: a visa is required and none on file covers the stop.
-   * `exceeds`: the stop is longer than what is allowed or left.
-   * `left`: it fits, `limit` days are left today.
-   * `valid`: the user's own visa covers it and has no day limit.
-   */
-  kind: 'needed' | 'exceeds' | 'left' | 'valid';
-  /** How urgent it is, for the colour. */
-  status: VisaStatus['status'];
-  /** Days planned here; for a stop that is running, the days still ahead. */
-  days: number;
-  /** Days allowed or left. 0 where there is nothing to count. */
-  limit: number;
-  /** The days are those of the Schengen area, not of the one country. */
-  schengen: boolean;
-  /** The user's own visa the answer comes from, when one covers the stop. */
-  own?: VisaStatus;
-}
-
-/**
- * The visa line of a planned stop, for the stop card and the stop sheet.
- *
- * The user's own visa comes first when it covers the stop, then the count
- * that is running for this passport, then the bare rule for a country never
- * visited. Null when there is nothing to say.
- */
-export function visaForStop(
-  stop: { country_code: string | null; start_date: string; end_date: string },
-  statuses: VisaStatus[],
-  citizenshipCode: string | null,
-  refDate: Date = today(),
-): StopVisa | null {
-  const code = stop.country_code;
-  if (!code || !citizenshipCode || code === citizenshipCode) return null;
-
-  const ymdToday = toYmd(refDate);
-  const over = stop.end_date < ymdToday;
-  const running = !over && stop.start_date <= ymdToday;
-  const days = countDays(parseDate(stop.start_date), parseDate(stop.end_date));
-
-  // A visa issued on arrival can start after the planned first day, so a
-  // running stop is measured from today and one that is over by its end.
-  const coveredFrom = over ? stop.end_date : running ? ymdToday : stop.start_date;
-  const own = statuses.filter((v) =>
-    v.isUserVisa && !v.singleEntryUsed &&
-    (v.validFrom ?? '') <= coveredFrom && (v.validUntil ?? '') >= stop.end_date);
-  const inSchengen = (SCHENGEN_COUNTRIES as readonly string[]).includes(code);
-  const ownVisa = own.find((v) => v.destinationCode === code)
-    ?? (inSchengen ? own.find((v) => v.coversSchengen) : undefined);
-  const counted = ownVisa
-    ?? statuses.find((v) => !v.isUserVisa && v.destinationCode === (inSchengen ? 'SCHENGEN' : code));
-  const rule = getRuleForCitizen(citizenshipCode, code);
-  // A national visa of a Schengen country counts that country, not the area.
-  const schengen = inSchengen && (!ownVisa || !!ownVisa.coversSchengen);
-
-  if (counted ? counted.status === 'visa_needed' : rule?.ruleType === 'visa_required') {
-    return over ? null : { kind: 'needed', status: 'visa_needed', days, limit: 0, schengen };
-  }
-  // Travelled on a visa that has run out since: nothing left to say.
-  if (counted?.status === 'expired') return null;
-
-  const base = { days, schengen, ...(ownVisa ? { own: ownVisa } : {}) };
-  const allowed = counted ? counted.daysAllowed : rule?.allowedDays ?? 0;
-  if (allowed === 0) return ownVisa ? { ...base, kind: 'valid', status: 'ok', limit: 0 } : null;
-  if (days > allowed) return { ...base, kind: 'exceeds', status: 'exceeded', limit: allowed };
-  if (!counted) return null;
-
-  // Days already used only matter when they still count then: on a stay that
-  // is running, and in a rolling window until it has moved past today.
-  const windowEnd = new Date(refDate);
-  windowEnd.setDate(windowEnd.getDate() + (counted.windowDays ?? 0));
-  const usedStillCounts = running || (!!counted.windowDays && parseDate(stop.start_date) < windowEnd);
-  const ahead = running ? countDays(refDate, parseDate(stop.end_date)) - 1 : days;
-  if (!over && usedStillCounts && ahead > counted.daysRemaining) {
-    // Until a later stop begins, some of the days may drop out of the window.
-    const status = running ? 'exceeded' : counted.status === 'ok' ? 'warning' : counted.status;
-    return { ...base, kind: 'exceeds', status, days: ahead, limit: counted.daysRemaining };
-  }
-  return { ...base, kind: 'left', status: counted.status, limit: counted.daysRemaining };
 }

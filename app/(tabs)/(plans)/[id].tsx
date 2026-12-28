@@ -62,7 +62,8 @@ import { showActionSheet } from '../../../lib/actionSheet';
 import { deleteJourneyWithDocuments } from '../../../lib/documents';
 import { inviteFriends, leaveTrip, stopSharing } from '../../../lib/shareActions';
 import { getCitizenship, getHasFixedResidence } from '../../../lib/onboarding';
-import { calculateAllVisaStatuses, visaForStop, VisaStatus } from '../../../lib/visaCalculations';
+import { calculateAllVisaStatuses } from '../../../lib/visaCalculations';
+import { stopVisaText, visasAlongTrip, type StopVisa, type TripVisaInput } from '../../../lib/tripVisa';
 import { getAllUserVisas } from '../../../lib/userVisas';
 import { calculateAllTaxStatuses, TaxStatus } from '../../../lib/taxCalculations';
 import { chainDates, countDays, fromYmd, toYmd, formatDayRange } from '../../../lib/days';
@@ -78,7 +79,7 @@ import { cachedMapSnapshot, storeMapSnapshot } from '../../../lib/mapSnapshot';
 import { Image } from 'expo-image';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import DraggableFlatList, { RenderItemParams, ScaleDecorator } from 'react-native-draggable-flatlist';
-import { getCitizenshipCache, getTaxStatusesCache, getVisaStatusesCache } from '../../../lib/prefetch';
+import { getCitizenshipCache, getTaxStatusesCache, getVisaInputsCache } from '../../../lib/prefetch';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { MissingRoute } from '../../../components/MissingRoute';
@@ -150,8 +151,9 @@ function fmtShort(dateStr: string): string {
 }
 
 /** "Sep 12 – 18" inside one month, "Sep 28 – Oct 3" across. */
-/** The visa and tax statuses as last computed, per account (see the effect in the screen). */
-const lastVisaTax = new Map<string, { visa: VisaStatus[]; tax: TaxStatus[]; citizenship: string | null }>();
+/** What the visa chips are computed from and the tax statuses, as last read, per account (see the effect in the screen). */
+const lastVisaTax = new Map<string, { visa: TripVisaInput; tax: TaxStatus[] }>();
+const NO_VISA_INPUT: TripVisaInput = { trips: [], visas: [], citizenshipCode: null };
 
 function fmtRange(start: string, end: string): string {
   return formatDayRange(start, end);
@@ -603,11 +605,11 @@ function BarFade({ scrollY, from, height }: { scrollY: SharedValue<number>; from
 
 // ─── Leg Card ─────────────────────────────────────────────────────────────────
 
-function visaChipColor(status: VisaStatus['status']) {
-  if (status === 'exceeded') return Colors.error;
-  if (status === 'critical') return Colors.error;
-  if (status === 'warning' || status === 'visa_needed') return Colors.warning;
-  return Colors.success;
+/** Green says it once per stay; the stops after it only count down. */
+function visaChipColor(visa: StopVisa) {
+  if (visa.status === 'exceeded') return Colors.error;
+  if (visa.status === 'warning' || visa.status === 'visa_needed') return Colors.warning;
+  return visa.first ? Colors.success : Colors.textSecondary;
 }
 
 function taxChipColor(status: TaxStatus['status']) {
@@ -618,31 +620,29 @@ function taxChipColor(status: TaxStatus['status']) {
 
 type LegCardProps = {
   leg: JourneyLeg;
-  /** No earlier stop in the same country: the place to say how much visa is left. */
-  firstInCountry: boolean;
+  /** What the visa says here, with the whole trip in view (lib/tripVisa.ts). */
+  visaText: string | null;
+  visaColor: string;
   /** The stop's accommodation plan, when one was started. */
   stay: LocalAccommodation | null;
   onPress: (leg: JourneyLeg) => void;
   /** How many things to do are planned here. */
   activityCount: number;
   onDrag?: () => void;
-  visaStatuses: VisaStatus[];
   taxStatuses: TaxStatus[];
-  citizenshipCode: string | null;
   /** Fade the connector in when it appears: for a stop added, not for the ones there on opening. */
   enter?: boolean;
 };
 
 const LegCard = React.memo(function LegCard({
   leg,
-  firstInCountry,
+  visaText,
+  visaColor,
   stay,
   onPress,
   activityCount,
   onDrag,
-  visaStatuses,
   taxStatuses,
-  citizenshipCode,
   enter = true,
 }: LegCardProps) {
   const { t, countryName } = useTranslation();
@@ -657,9 +657,6 @@ const LegCard = React.memo(function LegCard({
   const TAX_THRESHOLD = 183;
   const plannedDays = days; // already calculated above
 
-  // Visa: the leg against the user's own visa, or the rule for THIS passport.
-  const visa = visaForStop(leg, visaStatuses, citizenshipCode);
-
   // Tax: any stay ≥ 183 days is a risk
   const plannedTaxExceeds = plannedDays >= TAX_THRESHOLD;
 
@@ -667,23 +664,7 @@ const LegCard = React.memo(function LegCard({
   interface Chip { label: string; color: string; icon?: keyof typeof Ionicons.glyphMap }
   const chips: Chip[] = [];
 
-  // A missing visa and a stay that is too long are said on every stop. A green
-  // "180d left" under every Thai stop is noise: say it once per country.
-  if (visa?.kind === 'needed') {
-    chips.push({ label: t('visa.statusVisaNeeded'), color: visaChipColor(visa.status) });
-  } else if (visa?.kind === 'exceeds') {
-    const label = visa.schengen
-      ? t('trip.schengenExceeds', { days: visa.days, limit: visa.limit })
-      : t('trip.visaExceeds', { days: visa.days, limit: visa.limit });
-    chips.push({ label, color: visaChipColor(visa.status) });
-  } else if (visa && (visa.status !== 'ok' || firstInCountry)) {
-    const label = visa.kind === 'valid'
-      ? t('trip.visaValid')
-      : visa.schengen
-        ? t('trip.schengenLeft', { days: visa.limit })
-        : t('trip.visaLeft', { days: visa.limit });
-    chips.push({ label, color: visaChipColor(visa.status) });
-  }
+  if (visaText) chips.push({ label: visaText, color: visaColor });
 
   if (trackedTax) {
     const color = taxChipColor(trackedTax.status);
@@ -780,14 +761,13 @@ const LegCard = React.memo(function LegCard({
   prev.leg.notes === next.leg.notes &&
   prev.leg.city === next.leg.city &&
   prev.leg.country === next.leg.country &&
-  prev.firstInCountry === next.firstInCountry &&
+  prev.visaText === next.visaText &&
+  prev.visaColor === next.visaColor &&
   prev.stay?.updated_at === next.stay?.updated_at &&
   prev.activityCount === next.activityCount &&
   // The visa and tax chips arrive a moment after the first render; the
   // card must not sit on its first, chipless frame when they do.
-  prev.visaStatuses === next.visaStatuses &&
   prev.taxStatuses === next.taxStatuses &&
-  prev.citizenshipCode === next.citizenshipCode &&
   // Both change with whether the trip may be edited: a friend who is let in,
   // or no longer is, needs the new tap and the drag at once.
   prev.onPress === next.onPress &&
@@ -1114,15 +1094,14 @@ export default function JourneyDetailScreen() {
   // replaces them once it is in.
   // On the first visit, what start-up already computed from the same trips
   // and visas (lib/prefetch.ts), so the list need not wait for it.
-  const prefetched = getVisaStatusesCache();
+  const prefetched = getVisaInputsCache();
   const known = user?.uid
     ? lastVisaTax.get(user.uid) ?? (prefetched && getCitizenshipCache()
-      ? { visa: prefetched, tax: getTaxStatusesCache() ?? [], citizenship: getCitizenshipCache()!.countryCode }
+      ? { visa: { ...prefetched, citizenshipCode: getCitizenshipCache()!.countryCode }, tax: getTaxStatusesCache() ?? [] }
       : undefined)
     : undefined;
-  const [visaStatuses, setVisaStatuses] = useState<VisaStatus[]>(known?.visa ?? []);
+  const [visaInput, setVisaInput] = useState<TripVisaInput>(known?.visa ?? NO_VISA_INPUT);
   const [taxStatuses, setTaxStatuses] = useState<TaxStatus[]>(known?.tax ?? []);
-  const [citizenshipCode, setCitizenshipCode] = useState<string | null>(known?.citizenship ?? null);
   const [visaLoaded, setVisaLoaded] = useState(!user?.uid || !!known);
   const visaTaxRef = useRef<{ visaTaxContext: string } | null>(null);
 
@@ -1144,18 +1123,17 @@ export default function JourneyDetailScreen() {
         if (!citizenship) {
           console.log('[JourneyDetail] no citizenship set, skipping visa/tax');
           lastVisaTax.delete(uid);
-          setCitizenshipCode(null);
-          setVisaStatuses([]);
+          setVisaInput(NO_VISA_INPUT);
           setTaxStatuses([]);
           visaTaxRef.current = null;
           return;
         }
         const visa = calculateAllVisaStatuses(trips, citizenship.countryCode, userVisas);
-        setCitizenshipCode(citizenship.countryCode);
         const tax = calculateAllTaxStatuses(trips, citizenship.countryCode, hasFixedResidence ?? true);
         console.log('[JourneyDetail] visa:', visa.length, 'tax:', tax.length, 'trips:', trips.length);
-        lastVisaTax.set(uid, { visa, tax, citizenship: citizenship.countryCode });
-        setVisaStatuses(visa);
+        const input = { trips, visas: userVisas, citizenshipCode: citizenship.countryCode };
+        lastVisaTax.set(uid, { visa: input, tax });
+        setVisaInput(input);
         setTaxStatuses(tax);
 
         const visaLines = visa.map((v) =>
@@ -1324,7 +1302,16 @@ export default function JourneyDetailScreen() {
     });
   }, [router, journeyId, journey?.sync_id, readOnly]);
 
+  // The days are followed through the whole trip: five stops in one country
+  // are one stay for the visa.
+  const stopVisas = useMemo(() => {
+    const list = journey?.legs ?? [];
+    const said = visasAlongTrip(list, visaInput);
+    return new Map(list.flatMap((l, i) => (said[i] ? [[l.id, said[i]] as const] : [])));
+  }, [journey?.legs, visaInput]);
+
   const openStopInfo = useCallback((leg: JourneyLeg) => {
+    const visa = stopVisas.get(leg.id);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push({
       pathname: '/(tabs)/(plans)/stop-info',
@@ -1342,9 +1329,10 @@ export default function JourneyDetailScreen() {
         ...(journey?.legs[0]?.id !== leg.id && { lockStart: '1' }),
         ...(leg.sync_id && journey?.sync_id && { stopSyncId: leg.sync_id, journeySyncId: journey.sync_id }),
         ...(readOnly && { readOnly: '1' }),
+        ...(visa && { visa: stopVisaText(visa, leg.end_date, t, true), ...(visa.status !== 'ok' && { visaColor: visaChipColor(visa) }) }),
       },
     });
-  }, [router, journeyId, journey?.legs, journey?.sync_id, readOnly]);
+  }, [router, journeyId, journey?.legs, journey?.sync_id, readOnly, stopVisas, t]);
 
   // The stop sheet closes and leaves the stop behind; the page is pushed
   // from here, after the sheet's dismissal has run, so it is laid out at
@@ -1487,25 +1475,24 @@ export default function JourneyDetailScreen() {
     initialLegIds.current = new Set(legs.map((l) => l.id));
   }
 
-  const renderItem = useCallback(({ item, drag, getIndex }: RenderItemParams<JourneyLeg>) => {
-    const index = getIndex() ?? 0;
+  const renderItem = useCallback(({ item, drag }: RenderItemParams<JourneyLeg>) => {
+    const visa = stopVisas.get(item.id);
     return (
       <ScaleDecorator>
         <LegCard
           leg={item}
-          firstInCountry={!legs.slice(0, index).some((l) => l.country_code === item.country_code)}
+          visaText={visa ? stopVisaText(visa, item.end_date, t) : null}
+          visaColor={visa ? visaChipColor(visa) : Colors.text}
           stay={item.sync_id ? stays.get(item.sync_id) ?? null : null}
           onPress={openStopInfo}
           activityCount={item.sync_id ? activitiesByStop.get(item.sync_id)?.length ?? 0 : 0}
           onDrag={readOnly ? undefined : drag}
-          visaStatuses={visaStatuses}
           taxStatuses={taxStatuses}
-          citizenshipCode={citizenshipCode}
           enter={!initialLegIds.current?.has(item.id)}
         />
       </ScaleDecorator>
     );
-  }, [legs, stays, activitiesByStop, openStopInfo, readOnly, visaStatuses, taxStatuses, citizenshipCode]);
+  }, [stopVisas, stays, activitiesByStop, openStopInfo, readOnly, taxStatuses, t]);
 
   const onHeaderLayout = useCallback((e: any) => {
     setTimelineTop(e.nativeEvent.layout.height);
@@ -1535,7 +1522,7 @@ export default function JourneyDetailScreen() {
       ) : (
         <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
       )}
-      <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} visaCountry={offeredVisaCountry} />
+      <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} visaCountry={offeredVisaCountry} visaCode={offeredVisaCode} />
       {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
         <EntryCard
           icon="sparkles-outline"

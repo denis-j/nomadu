@@ -13,7 +13,7 @@ import { showActionSheet } from '../../../lib/actionSheet';
 import { Typography, FontSize } from '../../../constants/typography';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
 import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
-import { SlotCard } from '../../../components/SheetRows';
+import { OfferCard } from '../../../components/SheetRows';
 import { formatDay } from '../../../lib/days';
 import { reportError } from '../../../lib/monitoring';
 import { showToast } from '../../../lib/toast';
@@ -263,13 +263,12 @@ function DocumentsScreenContent() {
         />
 
         {offered.map((v) => (
-          <SlotCard
+          <OfferCard
             key={`visa-${v.id}`}
-            icon="document-text-outline"
-            title={tr('visaDoc.addToTrip', { country: visaCountry(v) })}
-            sub={hasNoExpiry(v.valid_to)
-              ? tr('visaDoc.addToTripSub', { label: v.label })
-              : tr('visaDoc.addToTripSubUntil', { label: v.label, date: formatDay(v.valid_to) })}
+            code={v.country_code}
+            title={tr('visaDoc.offer')}
+            sub={hasNoExpiry(v.valid_to) ? v.label : tr('visaDoc.offerUntil', { label: v.label, date: formatDay(v.valid_to) })}
+            action={tr('documents.add')}
             onPress={() => offerVisa(v)}
             onDismiss={() => hide(v)}
           />

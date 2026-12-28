@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
+import { Flag } from './Flag';
 import { useTranslation } from '../contexts/LanguageContext';
 import { Colors } from '../constants/colors';
 import { Typography, FontSize } from '../constants/typography';
@@ -149,26 +150,26 @@ export function StatusChip({
 /**
  * A dashed card where something is not there yet, as a suggested stop is
  * on the itinerary: a plus or an icon, a title, a grey line. Tapping it
- * starts the thing. Without `onPress` it only says what comes first. With
- * `onDismiss` it is an offer that a cross takes away.
+ * starts the thing. Without `onPress` it only says what comes first.
  */
 export function SlotCard({
   icon,
   title,
   sub,
   onPress,
-  onDismiss,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
   sub?: string;
   onPress?: () => void;
-  onDismiss?: () => void;
 }) {
-  const { t } = useTranslation();
-  const press = onPress ? () => { Haptics.selectionAsync(); onPress(); } : undefined;
-  const body = (
-    <>
+  return (
+    <Pressable
+      onPress={onPress ? () => { Haptics.selectionAsync(); onPress(); } : undefined}
+      disabled={!onPress}
+      accessibilityRole={onPress ? 'button' : undefined}
+      style={({ pressed }) => [styles.slot, !onPress && styles.slotMuted, pressed && { opacity: 0.6 }]}
+    >
       <View style={styles.slotIcon}>
         <Ionicons name={icon} size={20} color={onPress ? Colors.text : Colors.textTertiary} />
       </View>
@@ -176,30 +177,60 @@ export function SlotCard({
         <Text style={[styles.slotTitle, !onPress && styles.slotTitleMuted]}>{title}</Text>
         {sub ? <Text style={styles.linkSub}>{sub}</Text> : null}
       </View>
-    </>
-  );
-  if (onDismiss) {
-    return (
-      // Two buttons side by side: one inside the other is out of reach for VoiceOver.
-      <View style={styles.slot}>
-        <Pressable onPress={press} hitSlop={{ top: 16, bottom: 16, left: 16 }} accessibilityRole="button" style={({ pressed }) => [styles.slotMain, pressed && { opacity: 0.6 }]}>
-          {body}
-        </Pressable>
-        <Pressable onPress={() => { Haptics.selectionAsync(); onDismiss(); }} hitSlop={12} accessibilityRole="button" accessibilityLabel={t('visaDoc.dismiss')}>
-          <Ionicons name="close" size={18} color={Colors.textTertiary} />
-        </Pressable>
-      </View>
-    );
-  }
-  return (
-    <Pressable
-      onPress={press}
-      disabled={!onPress}
-      accessibilityRole={onPress ? 'button' : undefined}
-      style={({ pressed }) => [styles.slot, !onPress && styles.slotMuted, pressed && { opacity: 0.6 }]}
-    >
-      {body}
     </Pressable>
+  );
+}
+
+/**
+ * Something the app found and can file with one tap, a visa for this trip:
+ * a solid card with the country's flag, two short lines and a black button
+ * that says what happens. The cross takes the offer away. A `SlotCard` is
+ * for what the user would still have to bring.
+ */
+export function OfferCard({
+  code,
+  title,
+  sub,
+  action,
+  onPress,
+  onDismiss,
+}: {
+  /** The country it is about; without one a document stands in for the flag. */
+  code?: string | null;
+  title: string;
+  sub: string;
+  action: string;
+  onPress: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    // Two buttons side by side: one inside the other is out of reach for VoiceOver.
+    <GlassCard {...glassProps} style={[styles.offer, !hasGlass && styles.cardFallback]}>
+      <Pressable
+        onPress={() => { Haptics.selectionAsync(); onPress(); }}
+        accessibilityRole="button"
+        accessibilityLabel={`${title}, ${sub}, ${action}`}
+        style={({ pressed }) => [styles.offerMain, pressed && { opacity: 0.6 }]}
+      >
+        {code ? <Flag code={code} size={24} /> : <Ionicons name="document-text-outline" size={24} color={Colors.text} />}
+        <View style={styles.linkText}>
+          <Text style={styles.linkTitle} numberOfLines={1}>{title}</Text>
+          <Text style={styles.linkSub} numberOfLines={2}>{sub}</Text>
+        </View>
+        <View style={styles.offerAction}>
+          <Text style={styles.offerActionText}>{action}</Text>
+        </View>
+      </Pressable>
+      <Pressable
+        onPress={() => { Haptics.selectionAsync(); onDismiss(); }}
+        hitSlop={{ top: 14, bottom: 14, left: 4, right: 12 }}
+        accessibilityRole="button"
+        accessibilityLabel={t('visaDoc.dismiss')}
+      >
+        <Ionicons name="close" size={16} color={Colors.textTertiary} />
+      </Pressable>
+    </GlassCard>
   );
 }
 
@@ -269,7 +300,26 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  slotMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
   slotTitle: { ...Typography.titleSmall, fontWeight: '600' },
   slotTitleMuted: { color: Colors.textSecondary },
+
+  offer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 18,
+    borderCurve: 'continuous',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    overflow: 'hidden',
+  },
+  offerMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  offerAction: {
+    borderRadius: 999,
+    borderCurve: 'continuous',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: Colors.text,
+  },
+  offerActionText: { ...Typography.label, fontWeight: '600', color: Colors.white },
 });

@@ -2,6 +2,7 @@ import { getAllTrips, getAllJourneys, getAllTripsRaw, getStats, Trip, Stats, Jou
 import { getCitizenship, getHasFixedResidence } from './onboarding';
 import { calculateAllVisaStatuses, VisaStatus } from './visaCalculations';
 import { calculateAllTaxStatuses, TaxStatus } from './taxCalculations';
+import type { UserVisa } from './userVisas';
 import { avatarSvg, avatarUri } from './avatars';
 import { avatarSeed } from './avatarSeed';
 import { getProfile, prefetchSuggestedFaces } from './profile';
@@ -11,6 +12,7 @@ let tripsCache: Trip[] | null = null;
 let statsCache: Stats | null = null;
 let journeysCache: Journey[] | null = null;
 let visaStatusesCache: VisaStatus[] | null = null;
+let visaInputsCache: { trips: Trip[]; visas: UserVisa[] } | null = null;
 let taxStatusesCache: TaxStatus[] | null = null;
 let citizenshipCache: { country: string; countryCode: string } | null = null;
 
@@ -18,6 +20,8 @@ export function getTripsCache(): Trip[] | null { return tripsCache; }
 export function getStatsCache(): Stats | null { return statsCache; }
 export function getJourneysCache(): Journey[] | null { return journeysCache; }
 export function getVisaStatusesCache(): VisaStatus[] | null { return visaStatusesCache; }
+/** What the visa statuses were computed from, for a planned trip (lib/tripVisa.ts). */
+export function getVisaInputsCache(): { trips: Trip[]; visas: UserVisa[] } | null { return visaInputsCache; }
 export function getTaxStatusesCache(): TaxStatus[] | null { return taxStatusesCache; }
 export function getCitizenshipCache(): { country: string; countryCode: string } | null { return citizenshipCache; }
 
@@ -27,6 +31,7 @@ export function resetPrefetchCaches(): void {
   statsCache = null;
   journeysCache = null;
   visaStatusesCache = null;
+  visaInputsCache = null;
   taxStatusesCache = null;
   citizenshipCache = null;
   resetJourneyDetails();
@@ -70,6 +75,7 @@ export async function prefetchUserData(uid: string): Promise<void> {
     ]);
 
     visaStatusesCache = calculateAllVisaStatuses(trips, citizenship.countryCode, userVisas);
+    visaInputsCache = { trips, visas: userVisas };
     taxStatusesCache = calculateAllTaxStatuses(trips, citizenship.countryCode, hasFixedResidence ?? true);
   } catch (err) {
     console.error('User data prefetch failed:', err);

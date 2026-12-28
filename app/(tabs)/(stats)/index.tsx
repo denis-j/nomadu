@@ -582,9 +582,9 @@ function TrackerCard({
 
         {total === 0 ? (
           <View style={trackerStyles.dataBlock}>
-            <Text style={trackerStyles.value}>{t('visa.statusOk')}</Text>
+            <Text style={trackerStyles.value}>{t('visa.statusValid')}</Text>
             <Text style={trackerStyles.unit}>
-              {validUntil && !hasNoExpiry(validUntil) ? t('visa.validUntil', { date: formatDay(validUntil) }) : t('visaForm.noExpiryDate')}
+              {validUntil && !hasNoExpiry(validUntil) ? t('visaForm.until', { date: formatDay(validUntil) }) : t('visaForm.noExpiryDate')}
             </Text>
           </View>
         ) : (

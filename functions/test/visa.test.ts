@@ -1,7 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { calculateAllVisaStatuses, parseDate, visaForStop, visaWhileIn, type VisaStatus } from '../../lib/visaCalculations';
+import { calculateAllVisaStatuses, parseDate, visaWhileIn, type VisaStatus } from '../../lib/visaCalculations';
+import { stopVisaText, visasAlongTrip } from '../../lib/tripVisa';
 import type { UserVisa } from '../../lib/userVisas';
 import { getRuleForCitizen } from '../../constants/visaRules';
 import { datasetStatedDays } from '../../constants/visaDataLookup';
@@ -317,10 +318,70 @@ describe('a Schengen short-stay visa', () => {
 
 describe('what a planned stop says about the visa', () => {
   const stop = (country_code: string, start_date: string, end_date: string) => ({ country_code, start_date, end_date });
-  const say = (
-    s: ReturnType<typeof stop>,
-    { trips = [], citizenship = 'DE', visas = [], now = '2026-12-01' }: { trips?: Trip[]; citizenship?: string; visas?: UserVisa[]; now?: string } = {},
-  ) => visaForStop(s, calculateAllVisaStatuses(trips, citizenship, visas, parseDate(now)), citizenship, parseDate(now));
+  type Given = { trips?: Trip[]; citizenship?: string | null; visas?: UserVisa[]; now?: string };
+  const along = (stops: ReturnType<typeof stop>[], { trips = [], citizenship = 'DE', visas = [], now = '2026-12-01' }: Given = {}) =>
+    visasAlongTrip(stops, { trips, visas, citizenshipCode: citizenship }, parseDate(now));
+  const say = (s: ReturnType<typeof stop>, given: Given = {}) => along([s], given)[0];
+  const short = (v: ReturnType<typeof say>) => v && [v.kind, v.until, v.days];
+
+  const evisa = (over: Partial<UserVisa> = {}) =>
+    nationalVisa({ id: 9, country_code: 'VN', label: 'E-Visa', valid_from: '2027-01-10', valid_to: '2027-04-09', ...over });
+  const vietnam = [
+    stop('VN', '2027-01-11', '2027-02-14'),
+    stop('VN', '2027-02-15', '2027-02-28'),
+    stop('VN', '2027-03-01', '2027-03-14'),
+    stop('VN', '2027-03-15', '2027-03-29'),
+    stop('VN', '2027-03-30', '2027-04-15'),
+    stop('VN', '2027-04-16', '2027-04-20'),
+  ];
+
+  test('a visa that ends during a long trip: what is left at every stop, and where it ends', () => {
+    const said = along(vietnam, { visas: [evisa()] });
+    assert.deepEqual(said.map(short), [
+      ['left', '2027-04-09', 54],
+      ['left', '2027-04-09', 40],
+      ['left', '2027-04-09', 26],
+      ['left', '2027-04-09', 11],
+      ['over', '2027-04-09', 6],
+      ['over', '2027-04-09', 11],
+    ]);
+    assert.deepEqual(said.map((v) => v?.first), [true, false, false, false, false, false]);
+    assert.ok(said.every((v) => v?.visaId === 9));
+  });
+
+  test('without a visa the days of the passport run through all stops of a stay', () => {
+    assert.deepEqual(along(vietnam.slice(0, 2)).map(short), [['left', '2027-02-24', 10], ['over', '2027-02-24', 4]]);
+    // Out and in again starts them anew.
+    const run = [vietnam[0], stop('TH', '2027-02-15', '2027-02-17'), stop('VN', '2027-02-18', '2027-03-01')];
+    assert.deepEqual(short(along(run)[2]), ['left', '2027-04-03', 33]);
+  });
+
+  test('a visa that takes over in time carries the stay on, a gap does not', () => {
+    const next = (from: string) => evisa({ id: 10, valid_from: from, valid_to: '2027-07-01' });
+    assert.deepEqual(short(along(vietnam, { visas: [evisa(), next('2027-04-10')] })[5]), ['left', '2027-07-01', 72]);
+    assert.deepEqual(short(along(vietnam, { visas: [evisa(), next('2027-04-12')] })[4]), ['over', '2027-04-09', 6]);
+  });
+
+  test('a single entry is spent by leaving, not by moving on inside the country', () => {
+    const visas = [evisa({ entries_allowed: 'single' })];
+    assert.equal(along(vietnam, { visas })[3]?.kind, 'left');
+    const back = [vietnam[0], stop('TH', '2027-02-15', '2027-02-17'), stop('VN', '2027-02-18', '2027-04-06')];
+    // The passport's 45 days are what is left for the second entry.
+    assert.deepEqual(short(along(back, { visas })[2]), ['over', '2027-04-03', 3]);
+    assert.equal(along(back, { visas: [evisa()] })[2]?.kind, 'left');
+  });
+
+  test('few days left are a warning, the last day is one too', () => {
+    const until = (end: string) => say(stop('VN', '2027-01-11', end), { visas: [evisa()] })?.status;
+    assert.deepEqual(['2027-04-01', '2027-04-02', '2027-04-09', '2027-04-10'].map(until), ['ok', 'warning', 'warning', 'exceeded']);
+  });
+
+  test('the words', () => {
+    const t = (key: string, p: Record<string, string | number> = {}) => `${key}${JSON.stringify(p)}`;
+    const said = along(vietnam, { visas: [evisa()] });
+    const text = (i: number, full?: boolean) => stopVisaText(said[i]!, vietnam[i].end_date, t, full).split('{')[0];
+    assert.deepEqual([text(0), text(1), text(1, true), text(4)], ['tripVisa.until', 'tripVisa.left', 'tripVisa.until', 'tripVisa.over']);
+  });
 
   test('a visa that is missing is said as such, visited before or not', () => {
     const nice = stop('FR', '2027-01-10', '2027-01-20');
@@ -329,7 +390,7 @@ describe('what a planned stop says about the visa', () => {
     assert.equal(say(nice, { citizenship: 'ET' })?.status, 'visa_needed');
   });
 
-  test('a stop that is over does not ask for a visa', () => {
+  test('a stop that is over says nothing', () => {
     assert.equal(say(stop('FR', '2026-10-10', '2026-10-20'), { citizenship: 'ET' }), null);
   });
 
@@ -337,71 +398,72 @@ describe('what a planned stop says about the visa', () => {
     const visas = [visa({ valid_from: '2026-11-07', valid_to: '2027-11-07' })];
     for (const code of ['FR', 'AT']) {
       const v = say(stop(code, '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas });
-      assert.equal(v?.kind, 'left');
-      assert.equal(v?.limit, 90);
-      assert.equal(v?.own?.userVisaId, 1);
+      assert.deepEqual([short(v), v?.visaId], [['left', '2027-04-09', 79], 1]);
     }
     // One that only starts later covers a later stop.
     const later = [visa({ valid_from: '2027-01-01', valid_to: '2027-11-07' })];
     assert.equal(say(stop('AT', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: later })?.kind, 'left');
   });
 
-  test('a renewed visa warns about the days travelled on the old one', () => {
+  test('a renewed visa counts the days travelled on the old one', () => {
     const trips = [trip('FR', '2026-10-01', '2026-10-30'), trip('IT', '2026-10-31', '2026-12-24')]; // 85 days
     const visas = [
       visa({ valid_to: '2026-12-31' }),
       visa({ id: 2, country_code: 'IT', valid_from: '2027-01-05', valid_to: '2027-12-31' }),
     ];
     const v = say(stop('IT', '2027-01-10', '2027-02-08'), { citizenship: 'IN', trips, visas, now: '2026-12-27' });
-    assert.deepEqual([v?.kind, v?.days, v?.limit, v?.own?.userVisaId, v?.schengen], ['exceeds', 30, 5, 2, true]);
+    assert.deepEqual([short(v), v?.visaId], [['over', '2027-01-14', 25], 2]);
   });
 
-  test('a single entry that is used up does not cover the next stop', () => {
+  test('a single entry for the area that is used up does not cover the next stop', () => {
     const trips = [trip('FR', '2026-10-01', '2026-10-20'), trip('IN', '2026-10-21', '2026-12-01')];
     const next = stop('FR', '2027-01-10', '2027-01-20');
     assert.equal(say(next, { citizenship: 'IN', trips, visas: [visa({ entries_allowed: 'single' })] })?.kind, 'needed');
     assert.equal(say(next, { citizenship: 'IN', trips, visas: [visa({})] })?.kind, 'left');
   });
 
-  test('a visa that ends before the stop does, or a national one elsewhere, does not cover it', () => {
+  test('a visa that ends before the stop does says when, a national one elsewhere does not cover it', () => {
     const ends = [visa({ valid_from: '2026-11-07', valid_to: '2027-01-15' })];
-    assert.equal(say(stop('FR', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: ends })?.kind, 'needed');
+    assert.deepEqual(short(say(stop('FR', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: ends })), ['over', '2027-01-15', 5]);
     const national = [nationalVisa({ valid_from: '2026-11-07', valid_to: '2027-11-07' })];
-    assert.equal(say(stop('FR', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: national })?.kind, 'valid');
+    assert.equal(say(stop('FR', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: national })?.kind, 'left');
     assert.equal(say(stop('AT', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: national })?.kind, 'needed');
+    const forever = [nationalVisa({ valid_from: '2026-11-07', valid_to: '9999-12-31' })];
+    assert.equal(say(stop('FR', '2027-01-10', '2027-01-20'), { citizenship: 'ET', visas: forever })?.kind, 'valid');
   });
 
   test('longer than allowed warns with and without an earlier visit', () => {
-    for (const [code, end, limit] of [['US', '2027-04-30', 90], ['TH', '2027-03-31', 60], ['JP', '2027-04-10', 90]] as const) {
-      const s = stop(code, '2027-01-01', end);
+    for (const [code, end, until] of [['US', '2027-04-30', '2027-03-31'], ['TH', '2027-03-31', '2027-03-01'], ['JP', '2027-04-10', '2027-03-31']] as const) {
       for (const trips of [[], [trip(code, '2023-05-01', '2023-05-10')]]) {
-        const v = say(s, { trips });
-        assert.equal(v?.kind, 'exceeds', code);
-        assert.equal(v?.limit, limit);
-        assert.equal(v?.status, 'exceeded');
+        const v = say(stop(code, '2027-01-01', end), { trips });
+        assert.deepEqual([v?.kind, v?.until, v?.status], ['over', until, 'exceeded'], code);
       }
     }
   });
 
-  test('longer than what a rolling window has left today warns, more softly', () => {
+  test('a rolling window counts tracked and planned days, and lets old ones go', () => {
     const trips = [trip('FR', '2026-09-23', '2026-12-01')]; // 70 days
     const v = say(stop('IT', '2027-01-10', '2027-02-08'), { citizenship: 'US', trips });
-    assert.deepEqual([v?.kind, v?.days, v?.limit, v?.status], ['exceeds', 30, 20, 'warning']);
+    assert.deepEqual([short(v), v?.what], [['over', '2027-01-29', 10], 'schengen']);
     // A window later none of those days count any more.
-    assert.equal(say(stop('IT', '2027-07-10', '2027-08-08'), { citizenship: 'US', trips })?.kind, 'left');
+    assert.deepEqual(short(say(stop('IT', '2027-07-10', '2027-08-08'), { citizenship: 'US', trips })), ['left', '2027-10-07', 60]);
+    // Two states in a row are one stay, and days outside do not reset it.
+    const tour = [stop('FR', '2027-06-10', '2027-08-08'), stop('GB', '2027-08-09', '2027-08-20'), stop('IT', '2027-08-21', '2027-09-25')];
+    assert.deepEqual(short(along(tour, { citizenship: 'US' })[2]), ['over', '2027-09-19', 6]);
   });
 
-  test('a running stop compares only the days still ahead', () => {
+  test('a running stop goes on from the tracked stay', () => {
     const trips = [trip('TH', '2026-10-13', '2026-12-01')]; // day 50 of 60
-    assert.equal(say(stop('TH', '2026-10-13', '2026-12-11'), { trips })?.kind, 'left');
-    const over = say(stop('TH', '2026-10-20', '2026-12-15'), { trips });
-    assert.deepEqual([over?.kind, over?.days, over?.limit, over?.status], ['exceeds', 14, 10, 'exceeded']);
+    assert.deepEqual(short(say(stop('TH', '2026-10-13', '2026-12-11'), { trips })), ['left', '2026-12-11', 0]);
+    assert.deepEqual(short(say(stop('TH', '2026-10-20', '2026-12-15'), { trips })), ['over', '2026-12-11', 4]);
+    // Nothing tracked: the plan itself says when it began.
+    assert.deepEqual(short(say(stop('TH', '2026-10-13', '2026-12-15'))), ['over', '2026-12-11', 4]);
   });
 
   test('nothing to say at home, in the EU, or without a passport', () => {
     assert.equal(say(stop('DE', '2027-01-01', '2027-12-01')), null);
     assert.equal(say(stop('FR', '2027-01-01', '2027-12-01')), null);
-    assert.equal(visaForStop(stop('US', '2027-01-01', '2027-12-01'), [], null), null);
+    assert.equal(say(stop('US', '2027-01-01', '2027-12-01'), { citizenship: null }), null);
   });
 });
 

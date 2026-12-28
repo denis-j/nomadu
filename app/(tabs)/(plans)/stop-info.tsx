@@ -25,9 +25,7 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { getRuleForCitizen, type VisaRule } from '../../../constants/visaRules';
 import { useAccommodation } from '../../../hooks/useAccommodations';
 import { useVisaTracker } from '../../../hooks/useVisaTracker';
-import { countDays, formatDay, toYmd } from '../../../lib/days';
-import { hasNoExpiry } from '../../../lib/userVisas';
-import { visaForStop, type VisaStatus } from '../../../lib/visaCalculations';
+import { countDays, toYmd } from '../../../lib/days';
 import { setPendingActivities, setPendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
 import { DetailCard, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
@@ -58,6 +56,9 @@ type Params = {
   journeySyncId?: string;
   /** '1' on a friend's trip: look, do not touch. */
   readOnly?: string;
+  /** The visa line of the itinerary's card, and its colour when it warns. */
+  visa?: string;
+  visaColor?: string;
 };
 
 
@@ -93,13 +94,6 @@ function visaLabel(rule: VisaRule | null, t: TFunc): string | null {
   return rule.allowedDays > 0 ? t('stopInfo.visaFreeDays', { n: rule.allowedDays }) : t('stopInfo.visaFree');
 }
 
-/** The user's own visa: the name they gave it, and what is left of it. */
-function ownVisaLabel(visa: VisaStatus, t: TFunc): string {
-  const name = visa.ruleLabel.split(' · ')[0];
-  if (visa.daysAllowed > 0) return `${name} · ${visa.daysRemaining === 1 ? t('tracker.dayLeft') : t('tracker.daysLeft', { days: visa.daysRemaining })}`;
-  return visa.validUntil && !hasNoExpiry(visa.validUntil) ? `${name} · ${t('visa.validUntil', { date: formatDay(visa.validUntil) })}` : name;
-}
-
 /** The second line of the stay card: nights, the pick, what it costs. */
 function staySummary(plan: NonNullable<ReturnType<typeof useAccommodation>['plan']>, t: TFunc): string {
   const nights = nightsBetween(plan.check_in, plan.check_out);
@@ -133,24 +127,11 @@ export default function StopInfoScreen() {
   const things = params.stopSyncId ? activitiesByStop.get(params.stopSyncId) ?? [] : [];
   const readOnly = params.readOnly === '1';
 
-  // The same answer as the chip on the itinerary's card: the user's own visa
-  // where one covers the stop, else the rule for this passport.
-  const { visaStatuses, citizenshipCode } = useVisaTracker();
-  const stopVisa = complete
-    ? visaForStop({ country_code: countryCode, start_date: params.start, end_date: params.end }, visaStatuses, citizenshipCode)
-    : null;
+  // What the itinerary's card says: only the whole trip knows how many days
+  // are left here. Without an answer, the rule for this passport.
+  const { citizenshipCode } = useVisaTracker();
   const when = whenStat(startDate, endDate, days, t);
-  const visa = stopVisa?.kind === 'needed'
-    ? t('visa.statusVisaNeeded')
-    : stopVisa?.kind === 'exceeds'
-      ? t(stopVisa.schengen ? 'trip.schengenExceeds' : 'trip.visaExceeds', { days: stopVisa.days, limit: stopVisa.limit })
-      : stopVisa?.own
-        ? ownVisaLabel(stopVisa.own, t)
-        : visaLabel(citizenshipCode ? getRuleForCitizen(citizenshipCode, countryCode) : null, t);
-  const visaWarns = stopVisa?.kind === 'needed' || stopVisa?.kind === 'exceeds';
-  const visaColor = !visaWarns
-    ? undefined
-    : stopVisa.status === 'exceeded' || stopVisa.status === 'critical' ? Colors.error : Colors.warning;
+  const visa = params.visa ?? visaLabel(citizenshipCode ? getRuleForCitizen(citizenshipCode, countryCode) : null, t);
 
   const handleEdit = () => {
     // Swap this sheet for the editor in one navigation update. A first version
@@ -267,7 +248,7 @@ export default function StopInfoScreen() {
             {visa ? (
               <>
                 <DetailSeparator />
-                <DetailRow icon="document-text-outline" label={t('stopInfo.visa')} value={visa} color={visaColor} />
+                <DetailRow icon="document-text-outline" label={t('stopInfo.visa')} value={visa} color={params.visaColor} />
               </>
             ) : null}
             {params.notes ? (

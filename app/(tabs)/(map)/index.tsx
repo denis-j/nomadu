@@ -117,8 +117,8 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
             color: visaStatusColor(visaStatus.status),
           }
         : {
-            value: t('visa.statusOk'),
-            sub: visaStatus.validUntil && !hasNoExpiry(visaStatus.validUntil) ? t('visa.validUntil', { date: formatDay(visaStatus.validUntil) }) : '',
+            value: t('visa.statusValid'),
+            sub: visaStatus.validUntil && !hasNoExpiry(visaStatus.validUntil) ? t('visaForm.until', { date: formatDay(visaStatus.validUntil) }) : '',
             color: visaStatusColor(visaStatus.status),
           };
 
