@@ -1,4 +1,4 @@
-import { Stack, useRouter } from 'expo-router';
+import { Stack } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import * as Haptics from 'expo-haptics';
@@ -10,15 +10,16 @@ import { pushProfileToCloud } from '../../../lib/onboarding';
 import { localChanged } from '../../../lib/syncTrigger';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 
 /** Name and face after onboarding: the same editor, in a sheet. */
 export default function ProfileSheet() {
   const { t } = useTranslation();
-  const router = useRouter();
   const { user } = useAuth();
   const [name, setName] = useState('');
   const [avatar, setAvatar] = useState<string | null>(null);
+  const close = useDiscardGuard(useChanged([name, avatar], avatar !== null));
 
   useEffect(() => {
     if (!user) return;
@@ -37,7 +38,7 @@ export default function ProfileSheet() {
     pushProfileToCloud(user.uid).catch(() => {});
     localChanged();
     showToast(t('settings.profileUpdated'));
-    router.back();
+    close();
   };
 
   // Same shape as the other sheets here (agent-connect): a scroll view at the

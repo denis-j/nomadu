@@ -156,7 +156,7 @@ export default function TripDetailScreen() {
         <TouchableOpacity
           style={styles.deleteButton}
           onPress={() =>
-            Alert.alert(t('tripEntry.deleteEntry'), t('tripEntry.removeTitle', { city: trip.city, country: trip.country }), [
+            Alert.alert(t('tripEntry.deleteEntry'), t('tripEntry.removeTitle', { city: trip.city, country: countryName(trip.country) }), [
               { text: t('common.cancel'), style: 'cancel' },
               {
                 text: t('common.delete'),

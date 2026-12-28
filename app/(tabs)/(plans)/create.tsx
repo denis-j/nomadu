@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useNavigation, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Card } from '../../../components/visaForm';
 import { GlassPill } from '../../../components/GlassPill';
@@ -10,6 +10,7 @@ import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormField } from '../../../components/FormField';
 import { HeaderAction } from '../../../components/HeaderAction';
 
@@ -18,9 +19,11 @@ export default function CreateJourneyScreen() {
   const { t } = useTranslation();
   const SUGGESTIONS = [t('plans.sugg1'), t('plans.sugg2'), t('plans.sugg3'), t('plans.sugg4'), t('plans.sugg5')];
   const router = useRouter();
+  const navigation = useNavigation();
   const inputRef = useRef<TextInput>(null);
   const [title, setTitle] = useState('');
   const [saving, setSaving] = useState(false);
+  useDiscardGuard(!!title.trim(), { saving });
 
   const canSave = title.trim().length > 0 && !saving;
 
@@ -33,7 +36,8 @@ export default function CreateJourneyScreen() {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       // One navigation update: the sheet goes, the trip comes. Dismissing and
       // pushing on a timer raced the sheet's dismissal and crashed the stack.
-      router.replace(`/(tabs)/(plans)/${id}` as any);
+      // Swiped away while saving, it would take the place of the page below.
+      if (navigation.isFocused()) router.replace(`/(tabs)/(plans)/${id}` as any);
       showToast(t('plans.createToast'));
     } catch (err) {
       console.error('Failed to create journey:', err);

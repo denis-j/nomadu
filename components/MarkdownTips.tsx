@@ -69,7 +69,7 @@ export function MarkdownTips({ text }: { text: string }) {
 
 /** The tips for a city, fetched (or read from the cache) while a spinner holds the place. */
 export function CityTips({ city, country }: { city: string; country: string }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [tips, setTips] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -81,7 +81,8 @@ export function CityTips({ city, country }: { city: string; country: string }) {
       .catch(() => { if (live) setTips(null); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [city, country]);
+    // getCityTips asks in the app's language, so a switch needs them again.
+  }, [city, country, language]);
 
   if (loading) {
     return (

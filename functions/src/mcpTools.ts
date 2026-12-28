@@ -77,6 +77,7 @@ const expenseId = id('The id of the expense, from list_expenses');
 const stayId = id('The id of the stay, from list_stays');
 
 const stayFields = fieldsOf('StayInput');
+const stayUpdateFields = fieldsOf('StayUpdate');
 const activityFields = fieldsOf('ActivityInput', ['sort_order']);
 const expenseFields = fieldsOf('ExpenseInput', ['source', 'receipt_document_id']);
 const optionFields = fieldsOf('AccommodationOptionInput');
@@ -183,8 +184,8 @@ export const TOOLS: Tool[] = [
     'Use this when the user wants a past stay added that tracking missed. It changes their visa and tax day counts, so confirm the exact dates first.',
     stayFields, { required: ['city', 'start_date', 'end_date'] }),
   tool('update_stay', 'Correct a past stay', timeline, 'PATCH /trips/{stay_id}',
-    'Use this when the user wants the dates or place of a tracked stay corrected. It changes their visa and tax day counts, so confirm the exact dates first.',
-    { stay_id: stayId, ...stayFields }),
+    'Use this when the user wants the dates or place of a tracked stay corrected. It changes their visa and tax day counts, so confirm the exact dates first. Send only what changes; a stay that is still going on stays open unless you send an end_date.',
+    { stay_id: stayId, ...stayUpdateFields }),
   tool('delete_stay', 'Delete a past stay', timeline, 'DELETE /trips/{stay_id}',
     'Use this only when the user asked to delete this stay. It changes their visa and tax day counts.', { stay_id: stayId }),
 ];

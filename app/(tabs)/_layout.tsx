@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 import { useRouter, useSegments } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useNotificationCheck } from '../../hooks/useNotificationCheck';
+import { useLocationCheck } from '../../hooks/useLocationCheck';
 import { requestNotificationPermissions } from '../../lib/notifications';
 import { consumePendingInvite } from '../../lib/sharing';
 import { useTranslation } from '../../contexts/LanguageContext';
@@ -16,7 +16,7 @@ const NOTIF_ASKED_KEY = 'notif_permission_asked';
 const GROUP: Record<HideableTab, string> = { map: '(map)', timeline: '(timeline)', plans: '(plans)', stats: '(stats)' };
 
 export default function TabLayout() {
-  useNotificationCheck();
+  useLocationCheck();
   const router = useRouter();
   const { t } = useTranslation();
   const hidden = useHiddenTabs();
@@ -66,6 +66,9 @@ export default function TabLayout() {
       clearTimeout(timer);
     };
   }, []);
+  // iOS keeps the name VoiceOver read first when the label changes with the
+  // language, so it is given on its own.
+  const spoken = (tab: string) => ({ tabBarItemAccessibilityLabel: t(`tabs.${tab}`) });
   // `sf` draws the icons on iOS, `md` (Material Symbols) on Android. With
   // SF Symbols only, Android had no icons at all, and its bottom bar shows
   // labels only for the selected tab when there are more than three: every
@@ -73,23 +76,23 @@ export default function TabLayout() {
   return (
     <>
     <NativeTabs minimizeBehavior="onScrollDown" iconColor={{ default: '#00000066', selected: '#000000' }} tintColor="#000000">
-      <Trigger name="(map)" hidden={hidden.includes('map')}>
+      <Trigger name="(map)" hidden={hidden.includes('map')} unstable_nativeProps={spoken('map')}>
         <Trigger.Icon sf={{ default: 'map', selected: 'map.fill' }} md="map" />
         <Trigger.Label>{t('tabs.map')}</Trigger.Label>
       </Trigger>
-      <Trigger name="(timeline)" hidden={hidden.includes('timeline')}>
+      <Trigger name="(timeline)" hidden={hidden.includes('timeline')} unstable_nativeProps={spoken('timeline')}>
         <Trigger.Icon sf={{ default: 'clock', selected: 'clock.fill' }} md="schedule" />
         <Trigger.Label>{t('tabs.timeline')}</Trigger.Label>
       </Trigger>
-      <Trigger name="(plans)" hidden={hidden.includes('plans')}>
+      <Trigger name="(plans)" hidden={hidden.includes('plans')} unstable_nativeProps={spoken('plan')}>
         <Trigger.Icon sf={{ default: '1.calendar', selected: '31.calendar' }} md="calendar_month" />
         <Trigger.Label>{t('tabs.plan')}</Trigger.Label>
       </Trigger>
-      <Trigger name="(stats)" hidden={hidden.includes('stats')}>
+      <Trigger name="(stats)" hidden={hidden.includes('stats')} unstable_nativeProps={spoken('tracking')}>
         <Trigger.Icon sf={{ default: 'chart.bar', selected: 'chart.bar.fill' }} md="bar_chart" />
         <Trigger.Label>{t('tabs.tracking')}</Trigger.Label>
       </Trigger>
-      <Trigger name="(settings)">
+      <Trigger name="(settings)" unstable_nativeProps={spoken('settings')}>
         <Trigger.Icon sf={{ default: 'gearshape', selected: 'gearshape.fill'}} md="settings" />
         <Trigger.Label>{t('tabs.settings')}</Trigger.Label>
       </Trigger>

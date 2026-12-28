@@ -8,7 +8,7 @@ import * as Sharing from 'expo-sharing';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
-import { getJourneyDocument, getJourneyTravellers, getJourneyWithLegs, JourneyDocument } from '../../../lib/database';
+import { getJourneyDocument, getJourneyTravellers, getJourneyWithLegs, travellerLabel, JourneyDocument } from '../../../lib/database';
 import { documentExists, documentUri, isImageMime, kindMeta } from '../../../lib/documents';
 import { deleteDocumentEverywhere } from '../../../lib/documentSync';
 import { reportError } from '../../../lib/monitoring';
@@ -17,6 +17,8 @@ import { MissingRoute } from '../../../components/MissingRoute';
 import { parseSyncStamp } from '../../../lib/syncTime';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
+import { travellerName } from '../../../lib/i18n/translate';
+import { useAuth } from '../../../hooks/useAuth';
 
 /**
  * One document, full screen.
@@ -28,9 +30,12 @@ import { appLocale } from '../../../lib/i18n/locale';
 export default function DocumentScreen() {
   const { t } = useTranslation();
   const router = useRouter();
+  const uid = useAuth().user?.uid ?? null;
   const params = useLocalSearchParams<{ id: string }>();
   const [doc, setDoc] = useState<JourneyDocument | null>(null);
   const [owner, setOwner] = useState<string | null>(null);
+  // On a friend's trip only what you added yourself: the rules refuse the rest, and it came back with the next sync.
+  const [canDelete, setCanDelete] = useState(false);
   const [missing, setMissing] = useState(false);
   // No such document (a made-up id, or deleted meanwhile): the screen showed
   // an empty page with working share and delete buttons.
@@ -45,10 +50,12 @@ export default function DocumentScreen() {
         return;
       }
       if (!documentExists(d.file_name)) setMissing(true);
-      const travellers = await getJourneyTravellers(d.journey_id);
-      setOwner(travellers.find((tv) => tv.id === d.traveller_id)?.name ?? (travellers.length > 1 ? t('documents.everyone') : null));
+      const [travellers, journey] = await Promise.all([getJourneyTravellers(d.journey_id), getJourneyWithLegs(d.journey_id)]);
+      setCanDelete(!journey?.shared_owner_uid || !d.uploader_uid || d.uploader_uid === uid);
+      const holder = travellers.find((tv) => tv.id === d.traveller_id);
+      setOwner(holder ? travellerName(travellerLabel(holder, uid, journey)) : travellers.length > 1 && !d.former_traveller ? t('documents.everyone') : null);
     });
-  }, [params.id]);
+  }, [params.id, uid, t]);
 
   const share = async () => {
     if (!doc) return;
@@ -73,7 +80,8 @@ export default function DocumentScreen() {
           // Only the phone is waited for; the cloud catches up when there is signal.
           try {
             const journey = await getJourneyWithLegs(doc.journey_id);
-            await deleteDocumentEverywhere(doc, journey?.sync_id ?? null);
+            // As it is now: the upload may have finished since the screen opened, and the cloud copy has to go too.
+            await deleteDocumentEverywhere((await getJourneyDocument(doc.id)) ?? doc, journey?.sync_id ?? null);
           } catch (err) {
             reportError(err, 'documents:delete');
             showToast(t('document.couldNotDelete'), 'error');
@@ -102,9 +110,11 @@ export default function DocumentScreen() {
               <Pressable onPress={share} hitSlop={8} disabled={!doc || missing} accessibilityRole="button" accessibilityLabel={t('document.shareDocument')}>
                 <Ionicons name="share-outline" size={22} color={Colors.text} />
               </Pressable>
-              <Pressable onPress={remove} hitSlop={8} disabled={!doc} accessibilityRole="button" accessibilityLabel={t('document.deleteDocument')}>
-                <Ionicons name="trash-outline" size={21} color={Colors.error} />
-              </Pressable>
+              {canDelete && (
+                <Pressable onPress={remove} hitSlop={8} disabled={!doc} accessibilityRole="button" accessibilityLabel={t('document.deleteDocument')}>
+                  <Ionicons name="trash-outline" size={21} color={Colors.error} />
+                </Pressable>
+              )}
             </View>
           ),
         }}

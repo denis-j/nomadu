@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
@@ -15,12 +15,13 @@ import { currencyForCountry } from '../../../lib/currencies';
 import { getJourneyWithLegs, type JourneyLeg, type JourneyWithLegs } from '../../../lib/database';
 import { fromYmd, toYmd } from '../../../lib/days';
 import { addExpense, type LocalExpense } from '../../../lib/expenses';
-import { balances, formatAmount, guessCategory, parseQuickEntry, settleUp, shareOf, stopIdForDate, tileAmount, totals, type Transfer } from '../../../lib/expenseModel';
+import { balances, formatAmount, guessCategory, openBalances, parseQuickEntry, settleUp, stopIdForDate, tileAmount, tripTotals, type Transfer } from '../../../lib/expenseModel';
 import { Dropdown } from '../../../components/Dropdown';
 import { useTranslation } from '../../../contexts/LanguageContext';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 import { pickReceipt, receiptImageUri, setPendingReceipt } from '../../../lib/receipts';
+import { showActionSheet } from '../../../lib/actionSheet';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { FormCard, FormField } from '../../../components/FormField';
@@ -86,11 +87,14 @@ export default function ExpensesScreen() {
   const currency = defaultCurrency(expenses, legs);
   const receiptOf = useMemo(() => new Map(documents.map((d) => [d.sync_id, d])), [documents]);
 
-  const sums = useMemo(() => totals(expenses), [expenses]);
+  const sums = useMemo(() => tripTotals(expenses), [expenses]);
   const transfers = useMemo(() => settleUp(expenses), [expenses]);
   const main = sums[0]?.currency ?? currency;
-  const myPart = expenses.filter((e) => e.currency === main).reduce((s, e) => s + shareOf(e, meId), 0);
-  const myNet = meId ? balances(expenses).find((b) => b.traveller_id === meId && b.currency === main)?.net ?? 0 : 0;
+  // From the balances: what you paid for yourself alone is your part too.
+  const myPart = balances(expenses).find((b) => b.traveller_id === meId && b.currency === main)?.owed ?? 0;
+  // Even in the main currency, the tile shows what is open in another one: settled is only said when all of them are.
+  const open = useMemo(() => openBalances(expenses, meId), [expenses, meId]);
+  const mine = open.find((b) => b.currency === main) ?? open[0];
 
   const stops = useMemo(() => legs.map((l) => ({ id: l.sync_id, start_date: l.start_date, end_date: l.end_date })), [legs]);
 
@@ -156,15 +160,11 @@ export default function ExpensesScreen() {
 
   const chooseReceipt = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (Platform.OS !== 'ios') {
-      snap('library');
-      return;
-    }
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { options: [t('expenses.takePhoto'), t('expenses.fromPhotos'), t('common.cancel')], cancelButtonIndex: 2 },
       (i) => { if (i === 0) snap('camera'); else if (i === 1) snap('library'); },
     );
-  }, [snap]);
+  }, [snap, t]);
 
   // The + offers the same three ways in as the empty page: a photo of the
   // receipt, one from Photos, or the form.
@@ -201,7 +201,6 @@ export default function ExpensesScreen() {
     else days.push({ date: e.date, items: [e] });
   }
   const others = sums.slice(1);
-  const settledWord = myNet > 0.004 ? t('expenses.youGetBack') : myNet < -0.004 ? t('expenses.youOwe') : t('expenses.balance');
 
   if (expenses.length === 0) {
     return (
@@ -245,9 +244,9 @@ export default function ExpensesScreen() {
         <StatRow>
           <StatTile label={t('expenses.total')} {...tileAmount(sums[0].total, main)} />
           <StatTile label={t('expenses.yourPart')} {...tileAmount(myPart, main)} />
-          {settledWord === t('expenses.balance')
-            ? <StatTile label={settledWord} value={t('expenses.settled')} />
-            : <StatTile label={settledWord} {...tileAmount(Math.abs(myNet), main)} />}
+          {mine
+            ? <StatTile label={mine.net > 0 ? t('expenses.youGetBack') : t('expenses.youOwe')} {...tileAmount(Math.abs(mine.net), mine.currency)} />
+            : <StatTile label={t('expenses.balance')} value={t('expenses.settled')} />}
         </StatRow>
         {others.length > 0 && (
           <Text style={styles.note}>{t('expenses.also', { list: others.map((s) => `${formatAmount(s.total)} ${s.currency}`).join(' · ') })}</Text>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
@@ -11,12 +11,14 @@ import { Avatar } from '../../components/TravellerAvatars';
 import { Colors } from '../../constants/colors';
 import { Typography } from '../../constants/typography';
 import { useAuth } from '../../hooks/useAuth';
+import { useSubscription } from '../../hooks/useSubscription';
 import { getJourneyBySyncId, parseDate } from '../../lib/database';
 import { toYmd, formatDayRange } from '../../lib/days';
 import { joinJourney, myName, previewInvite, setPendingInvite, type InvitePreview } from '../../lib/sharing';
 import { pullSharedJourneysFromCloud } from '../../lib/sync';
 import { showToast } from '../../lib/toast';
 import { useTranslation } from '../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { FormCard, FormField } from '../../components/FormField';
 import { errorText } from '../../lib/i18n/errorText';
 
@@ -56,9 +58,11 @@ export default function JoinTripScreen() {
   const { user, loading: authLoading } = useAuth();
 
   const [preview, setPreview] = useState<InvitePreview | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; retry: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [name, setName] = useState(myName());
   const [busy, setBusy] = useState(false);
+  const leave = useDiscardGuard(useChanged([name]), { androidSheet: true, saving: busy });
 
   useEffect(() => {
     if (authLoading) return;
@@ -67,16 +71,33 @@ export default function JoinTripScreen() {
       return;
     }
     if (!code) return;
+    setError(null);
     previewInvite(code)
       .then(setPreview)
-      .catch((err: any) => setError(errorText(err, t('join.inviteInvalid'))));
-  }, [code, user, authLoading]);
+      .catch((err: any) => {
+        // Only the server can say that an invite is dead. Without a
+        // connection nothing is known about it, and it can be tried again.
+        const dead = err?.code === 'functions/not-found' || err?.code === 'functions/invalid-argument';
+        setError({ text: errorText(err, t(dead ? 'join.inviteInvalid' : 'join.couldNotLoad')), retry: !dead });
+      });
+  }, [code, user, authLoading, attempt]);
+
+  // Without Pro the paywall takes this screen's place (app/_layout.tsx).
+  // Then the invite is kept as well, and comes back after the purchase.
+  // Whoever joined or closed the sheet is done with it, checked or not.
+  const { isPro, loading: subLoading, checkedFor } = useSubscription(user?.uid ?? null);
+  const settled = useRef(false);
+  if (user && isPro && !subLoading && checkedFor === user.uid) settled.current = true;
+  useEffect(() => () => {
+    if (code && !settled.current) setPendingInvite(code);
+  }, [code]);
 
   // Close this sheet first and push once it is gone: a page pushed while
   // a sheet is still up is laid out in the space behind the sheet.
   const openTrip = async (syncId: string) => {
+    settled.current = true;
     const local = await getJourneyBySyncId(syncId);
-    router.back();
+    leave();
     setTimeout(() => router.push((local ? `/(tabs)/(plans)/${local.id}` : '/(tabs)/(plans)') as any), 350);
   };
 
@@ -100,6 +121,11 @@ export default function JoinTripScreen() {
     }
   };
 
+  const close = () => {
+    settled.current = true;
+    router.back();
+  };
+
   const starts = startsIn(preview?.start_date ?? null, t);
   const nights = preview?.start_date && preview.end_date
     ? Math.round((parseDate(preview.end_date).getTime() - parseDate(preview.start_date).getTime()) / 86_400_000) + 1
@@ -115,7 +141,12 @@ export default function JoinTripScreen() {
         {error && (
           <View style={styles.center}>
             <Ionicons name="link-outline" size={28} color={Colors.textTertiary} />
-            <Text style={styles.hint}>{error}</Text>
+            <Text style={styles.hint}>{error.text}</Text>
+            {error.retry && (
+              <CloudyButton onPress={() => setAttempt((n) => n + 1)} style={styles.cta} innerStyle={styles.ctaInner}>
+                <Text style={styles.ctaText}>{t('common.retry')}</Text>
+              </CloudyButton>
+            )}
           </View>
         )}
         {user && !preview && !error && (
@@ -188,7 +219,7 @@ export default function JoinTripScreen() {
             )}
           </>
         )}
-        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.close} accessibilityLabel={t('join.close')}>
+        <Pressable onPress={close} hitSlop={10} style={styles.close} accessibilityLabel={t('join.close')}>
           <Ionicons name="close" size={22} color={Colors.textSecondary} />
         </Pressable>
       </ScrollView>

@@ -1,17 +1,18 @@
 import { useState } from 'react';
-import { ScrollView } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseRating, ratingText } from '../../../components/accommodationForm';
+import { FormScrollView } from '../../../components/FormScrollView';
+import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink, parseRating, ratingText } from '../../../components/accommodationForm';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { Card, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { useAccommodation } from '../../../hooks/useAccommodations';
 import { addAccommodationOption, startAccommodation, updateAccommodationOption, type LocalAccommodation } from '../../../lib/accommodations';
-import type { AccommodationOption } from '../../../lib/accommodationModel';
+import { addOption, createPlan, type AccommodationOption } from '../../../lib/accommodationModel';
 import { currencyForCountry } from '../../../lib/currencies';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { errorText } from '../../../lib/i18n/errorText';
 
@@ -46,7 +47,6 @@ export default function StayOptionEditSheet() {
 
 function Form({ plan, existing, params }: { plan: LocalAccommodation | null; existing: AccommodationOption | null; params: Params }) {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const suggested = existing?.currency ?? plan?.requirements.currency ?? currencyForCountry(params.countryCode) ?? 'EUR';
 
   const [name, setName] = useState(existing?.name ?? '');
@@ -61,6 +61,7 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
   const [notes, setNotes] = useState(existing?.notes ?? '');
   const [risks, setRisks] = useState(existing?.risks ?? '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([name, platform, url, address, perNight, total, (perNight || total) && currency, rating, score, notes, risks]), { saving });
 
   const save = async () => {
     if (saving) return;
@@ -73,10 +74,10 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
       const input = {
         name,
         platform: platform.trim() || null,
-        url: url.trim() || null,
+        url: parseLink(url),
         address: address.trim() || null,
-        price_per_night: parseAmount(perNight),
-        total_price: parseAmount(total),
+        price_per_night: parseAmount(perNight, currency.trim()),
+        total_price: parseAmount(total, currency.trim()),
         currency: currency.trim() || null,
         ...parseRating(rating, existing?.rating_scale ?? 5),
         score: parseAmount(score),
@@ -84,7 +85,12 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
         risks: risks.trim() || null,
         last_checked_at: new Date().toISOString(),
       };
-      if (!plan) await startAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, start_date: params.start, end_date: params.end });
+      if (!plan) {
+        const stop = { start_date: params.start, end_date: params.end };
+        // Refused here, before there is a plan: a place that could not be saved left the stop on "searching".
+        addOption(createPlan(params.journeySyncId, { id: params.stopSyncId, ...stop }), input, 'new');
+        await startAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, ...stop });
+      }
       if (existing) {
         await updateAccommodationOption(params.stopSyncId, existing.id, input);
       } else {
@@ -92,7 +98,7 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
         track({ name: 'accommodation_option_added' });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(existing ? t('plans.saved') : t('plans.placeAdded'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
@@ -108,7 +114,7 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
           headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={saving || !name.trim()} />,
         }}
       />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={visaFormStyles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('plans.place')}</SectionLabel>
         <Card>
           <TextRow label={t('plans.name')} value={name} onCommit={setName} live autoCapitalize="words" />
@@ -131,7 +137,7 @@ function Form({ plan, existing, params }: { plan: LocalAccommodation | null; exi
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} />
           <TextArea value={risks} onCommit={setRisks} live placeholder={t('plans.risks')} last />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

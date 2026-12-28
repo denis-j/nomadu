@@ -19,6 +19,7 @@ const fake = resolve(testDir, 'fakeFirestore.ts');
 const fakeStorage = resolve(testDir, 'fakeStorage.ts');
 const fakeAuth = resolve(testDir, 'fakeAuth.ts');
 const fakeAppCheck = resolve(testDir, 'fakeAppCheck.ts');
+const fakeNotifications = resolve(testDir, 'fakeNotifications.ts');
 
 const fakeFirestorePlugin = {
   name: 'fake-firestore',
@@ -41,6 +42,32 @@ const fakeAppCheckPlugin = {
   },
 };
 
+// lib/notifications.ts and the language it reads talk to three Expo modules;
+// test/fakeNotifications.ts stands in for all of them. Only for these two
+// files: everything else keeps the plain stubs.
+const fakeNotificationsPlugin = {
+  name: 'fake-notifications',
+  setup(build) {
+    build.onResolve({ filter: /^(expo-notifications|expo-localization|@react-native-async-storage\/async-storage)$/ }, (args) =>
+      /lib\/(notifications|i18n\/stored)\.ts$/.test(args.importer) ? { path: fakeNotifications } : undefined);
+  },
+};
+
+// lib/location.ts with the real lib/database.ts under it: an in-memory SQLite
+// and a phone whose position the test sets, all in test/fakePhone.ts. Only
+// for the files on that path.
+const fakePhone = resolve(testDir, 'fakePhone.ts');
+const fakePhonePlugin = {
+  name: 'fake-phone',
+  setup(build) {
+    build.onResolve({ filter: /^@app\/location$/ }, () => ({ path: resolve(root, '../lib/location.ts') }));
+    build.onResolve({ filter: /^(expo-location|expo-task-manager|react-native|@react-native-async-storage\/async-storage|\.\/(firebase|monitoring|analytics))$/ }, (args) =>
+      /lib\/(location|geocoding)\.ts$/.test(args.importer) ? { path: fakePhone } : undefined);
+    build.onResolve({ filter: /^expo-sqlite$/ }, (args) =>
+      args.importer.endsWith('lib/database.ts') ? { path: fakePhone } : undefined);
+  },
+};
+
 const files = readdirSync(testDir).filter((f) => f.endsWith('.test.ts')).map((f) => resolve(testDir, f));
 await esbuild.build({
   entryPoints: files,
@@ -51,7 +78,7 @@ await esbuild.build({
   outdir: outDir,
   outExtension: { '.js': '.cjs' },
   sourcemap: 'inline',
-  plugins: [fakeFirestorePlugin, fakeAppCheckPlugin, stubPlugin],
+  plugins: [fakeFirestorePlugin, fakeAppCheckPlugin, fakeNotificationsPlugin, fakePhonePlugin, stubPlugin],
   external: ['firebase-admin', 'firebase-functions', 'express'],
   logLevel: 'warning',
 });

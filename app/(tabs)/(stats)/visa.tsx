@@ -23,12 +23,6 @@ const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
-function getProgressColor(percent: number): string {
-  if (percent > 85) return Colors.error;
-  if (percent > 67) return Colors.warning;
-  return Colors.success;
-}
-
 /** True when the visa is past its own expiry date, as opposed to used up. */
 function isDateExpired(visa: VisaStatus): boolean {
   if (!visa.validUntil || hasNoExpiry(visa.validUntil)) return false;
@@ -119,7 +113,7 @@ function VisaCard({ visa, onPress }: { visa: VisaStatus; onPress?: () => void })
           used={visa.daysUsed}
           allowed={visa.daysAllowed}
           detail={visa.windowDays ? t('visa.ruleWindow', { window: visa.windowDays }) : t('visa.rulePerStay')}
-          color={getProgressColor(visa.percentUsed)}
+          color={status.color}
         />
       ) : (
         visa.validUntil && (

@@ -1,8 +1,8 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
-import { useEffect, useRef, useState } from 'react';
-import { AppState, Dimensions, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Dimensions, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Extrapolation,
   interpolate,
@@ -14,14 +14,13 @@ import { useChipMorph, useChipReveal } from '../../../hooks/useChipMorph';
 import { useTrips } from '../../../hooks/useTrips';
 import { useVisaTracker } from '../../../hooks/useVisaTracker';
 import { useTaxTracker } from '../../../hooks/useTaxTracker';
+import { useLocationCheckState } from '../../../hooks/useLocationCheck';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { Flag } from '../../../components/Flag';
 import { parseDate, Trip } from '../../../lib/database';
-import { VisaStatus } from '../../../lib/visaCalculations';
+import { visaWhileIn, VisaStatus } from '../../../lib/visaCalculations';
 import { TaxStatus } from '../../../lib/taxCalculations';
-import { SCHENGEN_COUNTRIES } from '../../../constants/visaRules';
-import { checkLocationPermissions, foregroundLocationCheck, isTrackingActive, startBackgroundTracking } from '../../../lib/location';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
 import { formatDay } from '../../../lib/days';
@@ -92,11 +91,9 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
     ...(sameYear ? {} : { year: '2-digit' }),
   });
 
-  // Find visa status for current country (handle Schengen)
-  const isSchengen = (SCHENGEN_COUNTRIES as readonly string[]).includes(currentTrip.country_code);
-  const visaStatus = visaStatuses.find((v) =>
-    isSchengen ? v.destinationCode === 'SCHENGEN' : v.destinationCode === currentTrip.country_code
-  ) ?? null;
+  // Running ones only, like the Tracking tab: an expired visa sorts first and
+  // showed its old allowance instead of the rule that applies now.
+  const visaStatus = visaWhileIn(currentTrip.country_code, visaStatuses);
 
   // Find tax status for current country
   const taxStatus = taxStatuses.find((t) => t.countryCode === currentTrip.country_code) ?? null;
@@ -243,48 +240,11 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
 
 export default function MapScreen() {
   const { t } = useTranslation();
-  const { trips, loading, refresh } = useTrips();
+  const { trips, loading } = useTrips();
   const { visaStatuses } = useVisaTracker();
   const { taxStatuses } = useTaxTracker();
-  const appState = useRef(AppState.currentState);
-  const [detecting, setDetecting] = useState(false);
-  // Null until the first check, so the empty chip does not flash the wrong
-  // hint before we know which one applies.
-  const [hasLocationPermission, setHasLocationPermission] = useState<boolean | null>(null);
-
-  // On mount and when returning to foreground: fetch location immediately if
-  // tracking is active, then refresh trips so the chip updates without waiting
-  // for the next background wake-up.
-  useEffect(() => {
-    async function checkAndRefresh() {
-      const perms = await checkLocationPermissions();
-      setHasLocationPermission(perms.foreground);
-      if (!perms.foreground) return;
-
-      // Start background tracking if permission allows and task isn't running yet
-      if (perms.isAlways) {
-        const active = await isTrackingActive();
-        if (!active) await startBackgroundTracking();
-      }
-
-      // Always do a foreground check, only needs foreground permission
-      setDetecting(true);
-      await foregroundLocationCheck();
-      await refresh();
-      setDetecting(false);
-    }
-
-    checkAndRefresh();
-
-    const sub = AppState.addEventListener('change', async (next) => {
-      if (appState.current.match(/inactive|background/) && next === 'active') {
-        checkAndRefresh();
-      }
-      appState.current = next;
-    });
-
-    return () => sub.remove();
-  }, []);
+  // The check itself runs in the tab layout, so it works without this tab.
+  const { detecting, hasPermission: hasLocationPermission } = useLocationCheckState();
 
   const hasTrips = !loading && trips.length > 0;
   const currentTrip = hasTrips ? trips[0] : null;

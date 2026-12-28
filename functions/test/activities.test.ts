@@ -217,12 +217,29 @@ describe('activities on a shared trip', () => {
 
   test('stops, ids and fields are checked', async () => {
     await sharedWithAnna();
-    await rejects(updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ stop_id: 'elsewhere' }) }), 'not-found');
     await rejects(updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ id: '../x' }) }), 'invalid-argument');
     await rejects(updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ title: '' }) }), 'invalid-argument');
     await rejects(updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ updated_at: 'whenever' }) }), 'invalid-argument');
     assert.deepEqual(await updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ stop_id: null }) }), { ok: true, stale: false });
     assert.equal((__get('users/owner/activities/act-1') as any).stop_id, null);
+  });
+
+  test('an activity of a stop that was removed can be added, changed and deleted', async () => {
+    await sharedWithAnna();
+    await updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent({ stop_id: 's2' }) });
+    const legs = LEGS.filter((l) => l.sync_id !== 's2');
+    __seed('users/owner/journeys/j1', { ...__get('users/owner/journeys/j1'), legs });
+    __seed('shared_journeys/j1', { ...__get('shared_journeys/j1'), legs });
+    const edit = (extra: Record<string, unknown>) => updateSharedActivityFor('anna', { journeyId: 'j1', activity: sent(extra) });
+    // Stored under that stop: it keeps it, the app shows it as not placed.
+    assert.deepEqual(await edit({ stop_id: 's2', status: 'planned', updated_at: '2026-09-04T10:00:00Z' }), { ok: true, stale: false });
+    assert.equal((__get('users/owner/activities/act-1') as any).status, 'planned');
+    assert.equal((__get('users/owner/activities/act-1') as any).stop_id, 's2');
+    // New for it, written before the phone knew: not placed.
+    assert.deepEqual(await edit({ id: 'act-2', stop_id: 's2' }), { ok: true, stale: false });
+    assert.equal((__get('shared_journeys/j1') as any).activities['act-2'].stop_id, null);
+    assert.deepEqual(await edit({ stop_id: 's2', deleted: true, updated_at: '2026-09-05T10:00:00Z' }), { ok: true, stale: false });
+    assert.equal((__get('shared_journeys/j1') as any).activities['act-1'], undefined);
   });
 
   test('an older edit of the same activity is stale; a newer one wins; deleting leaves the mirror', async () => {

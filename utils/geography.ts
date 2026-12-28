@@ -1,4 +1,5 @@
 import countriesData from '../constants/countries.json';
+import germanCityNames from '../constants/cityNames.de.json';
 
 /**
  * Country and city lookups, backed by `constants/countries.json` and
@@ -40,6 +41,23 @@ let _cities: Record<string, CityRow[]> | null = null;
 function cities(): Record<string, CityRow[]> {
   if (!_cities) _cities = require('../constants/cities.json') as Record<string, CityRow[]>;
   return _cities;
+}
+
+/**
+ * Country ISO → city → its German names, where they differ, and the short name of
+ * a big city that would otherwise find a small place ("New York" is also listed
+ * for York, Nebraska). GeoNames rarely has either.
+ */
+const GERMAN_CITY_NAMES: Record<string, Record<string, string[]> | undefined> = germanCityNames;
+
+const UNFOLDABLE: Record<string, string> = { ł: 'l', ø: 'o', đ: 'd', ı: 'i', ß: 'ss', æ: 'ae' };
+
+/** Lower case without accents, so "Cancun" and "Krakow" match as typed. */
+function fold(text: string): string {
+  const lower = text.toLowerCase();
+  // Most names are plain ASCII, and this runs over a whole country per keystroke.
+  if (!/[^\x00-\x7f]/.test(lower)) return lower;
+  return lower.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[łøđıßæ]/g, (c) => UNFOLDABLE[c]);
 }
 
 /** ISO 3166-1 alpha-2 to the regional-indicator pair that renders as a flag. */
@@ -135,35 +153,43 @@ export async function searchCitiesByCountry(
   countryName: string,
   query: string,
 ): Promise<string[]> {
-  const rows = cities()[resolveIsoCode(countryName)] ?? [];
-  const q = query.trim().toLowerCase();
-  if (!q) return getCitiesForIso(resolveIsoCode(countryName)).slice(0, 50);
+  const iso = resolveIsoCode(countryName);
+  const rows = cities()[iso] ?? [];
+  const q = fold(query.trim());
+  if (!q) return getCitiesForIso(iso).slice(0, 50);
+  const german = GERMAN_CITY_NAMES[iso] ?? {};
 
-  // Three tiers, in descending confidence: the name starts with the query, the
-  // name contains it, or an alternate spelling matches. The last tier is what
-  // lets "Koh Phangan" find the city GeoNames calls "Ko Pha Ngan".
+  // Four tiers, in descending confidence: the query is a name of the city, a
+  // name starts with it, contains it, or an alternate spelling matches. The
+  // last tier is what lets "Koh Phangan" find the city GeoNames calls "Ko Pha
+  // Ngan". The first looks at every row: "Wien" is Vienna, however many places
+  // have those letters in their name.
+  const exact: string[] = [];
+  const exactAlternate: string[] = [];
   const prefix: string[] = [];
   const contains: string[] = [];
   const viaAlternate: string[] = [];
   const seen = new Set<string>();
 
   for (const [name, , , , alternates] of rows) {
-    if (prefix.length + contains.length + viaAlternate.length >= 50) break;
     const key = name.toLowerCase();
     if (seen.has(key)) continue;
+    const names = [name, ...(german[name] ?? [])].map(fold);
+    const others = alternates.map(fold);
+    const full = prefix.length + contains.length + viaAlternate.length >= 50;
 
-    if (key.startsWith(q)) {
-      seen.add(key);
-      prefix.push(name);
-    } else if (key.includes(q)) {
-      seen.add(key);
-      contains.push(name);
-    } else if (alternates.some((a) => a.toLowerCase().includes(q))) {
-      seen.add(key);
-      viaAlternate.push(name);
-    }
+    let tier: string[] | null = null;
+    if (names.includes(q)) tier = exact;
+    else if (others.includes(q)) tier = exactAlternate;
+    else if (full) continue;
+    else if (names.some((n) => n.startsWith(q))) tier = prefix;
+    else if (names.some((n) => n.includes(q))) tier = contains;
+    else if (others.some((n) => n.includes(q))) tier = viaAlternate;
+    if (!tier) continue;
+    seen.add(key);
+    tier.push(name);
   }
-  return [...prefix, ...contains, ...viaAlternate];
+  return [...exact, ...exactAlternate, ...prefix, ...contains, ...viaAlternate];
 }
 
 /**
@@ -279,17 +305,22 @@ export function getCountryName(isoCode: string): string | undefined {
 }
 
 /**
- * Coordinates for a city by name, from the bundled dataset. Exact name or
- * alias, case-insensitive; the biggest match wins when a name repeats. Used
+ * Coordinates for a city by name, from the bundled dataset. Exact name, alias
+ * or German name; the biggest match wins when a name repeats. Accents only
+ * count when a place is spelled just like that: "Munster" is not Münster. Used
  * where a geocoder is not available (the server placing an agent's stops).
  */
 export function findCityCoords(name: string, isoCode: string): { latitude: number; longitude: number; name: string } | null {
   const rows = cities()[isoCode.toUpperCase()];
   if (!rows) return null;
-  const wanted = name.trim().toLowerCase();
+  const german = GERMAN_CITY_NAMES[isoCode.toUpperCase()] ?? {};
+  const typed = name.trim().toLowerCase();
+  const asSpelled = rows.some((row) => row[0].toLowerCase() === typed);
+  const spell = asSpelled ? (text: string) => text.toLowerCase() : fold;
+  const wanted = spell(typed);
   let best: CityRow | null = null;
   for (const row of rows) {
-    const hit = row[0].toLowerCase() === wanted || row[4].some((alias) => alias.toLowerCase() === wanted);
+    const hit = [row[0], ...(german[row[0]] ?? []), ...row[4]].some((n) => spell(n) === wanted);
     if (hit && (!best || row[3] > best[3])) best = row;
   }
   return best ? { latitude: best[1], longitude: best[2], name: best[0] } : null;

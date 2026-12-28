@@ -23,6 +23,36 @@ export interface Profile {
 export const PROFILE_NAME_KEY = (uid: string) => `@profile_name_${uid}`;
 export const PROFILE_AVATAR_KEY = (uid: string) => `@profile_avatar_${uid}`;
 
+/**
+ * What of the profile is changed on its own, each with the moment it was: the
+ * newer one wins between two phones of an account (lib/onboarding.ts), and a
+ * new face here does not take an old passport along.
+ */
+export const PROFILE_PARTS = ['citizenship', 'residence', 'person'] as const;
+export type ProfilePart = (typeof PROFILE_PARTS)[number];
+export const PROFILE_CHANGED_KEY = (part: ProfilePart, uid: string) => `@profile_changed_${part}_${uid}`;
+
+/** Set while the last change of a part was made on this phone, and not taken from the account. */
+export const PROFILE_CHANGED_HERE_KEY = (part: ProfilePart, uid: string) => `@profile_changed_here_${part}_${uid}`;
+
+/** ISO, or null for a value from before the moment was kept. */
+export async function profileChangedAt(part: ProfilePart, uid: string): Promise<string | null> {
+  return AsyncStorage.getItem(PROFILE_CHANGED_KEY(part, uid));
+}
+
+/** Call after the value is stored. Always later than the change before it, also on a phone whose clock is behind. */
+export async function markProfileChanged(part: ProfilePart, uid: string): Promise<void> {
+  const before = Date.parse((await profileChangedAt(part, uid)) ?? '') || 0;
+  await AsyncStorage.multiSet([
+    [PROFILE_CHANGED_KEY(part, uid), new Date(Math.max(Date.now(), before + 1)).toISOString()],
+    [PROFILE_CHANGED_HERE_KEY(part, uid), 'true'],
+  ]);
+}
+
+export async function profileChangedHere(part: ProfilePart, uid: string): Promise<boolean> {
+  return (await AsyncStorage.getItem(PROFILE_CHANGED_HERE_KEY(part, uid))) === 'true';
+}
+
 /** A fresh face to suggest: random, so every tap on the dice shows another one. */
 export function randomAvatarSeed(): string {
   return Crypto.randomUUID().replace(/-/g, '').slice(0, 12);
@@ -71,7 +101,14 @@ export async function getProfile(uid: string): Promise<Profile> {
   return profile;
 }
 
+/** Chosen by the user here. */
 export async function setProfile(uid: string, profile: Profile): Promise<void> {
+  await storeProfile(uid, profile);
+  await markProfileChanged('person', uid);
+}
+
+/** Only written down, as when it comes from the account. */
+export async function storeProfile(uid: string, profile: Profile): Promise<void> {
   const name = profile.name.trim().slice(0, 40);
   await AsyncStorage.setItem(PROFILE_NAME_KEY(uid), name);
   if (profile.avatar) await AsyncStorage.setItem(PROFILE_AVATAR_KEY(uid), profile.avatar);

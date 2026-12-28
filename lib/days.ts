@@ -102,11 +102,12 @@ export function formatDaySmart(d: Date | string): string {
 
 /**
  * A stretch of days: "Sep 12 – 18" / "12.–18. Sept." inside one month,
- * "Sep 28 – Oct 3" / "28. Sept. – 3. Okt." across two.
+ * "Sep 28 – Oct 3" / "28. Sept. – 3. Okt." across two, one date for one day.
  */
 export function formatDayRange(start: Date | string, end: Date | string): string {
   const s = asDate(start);
   const e = asDate(end);
+  if (toYmd(s) === toYmd(e)) return formatMonthDay(s);
   if (s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth()) {
     if (activeLanguage() === 'de') {
       return `${s.getDate()}.–${e.getDate()}. ${s.toLocaleDateString(appLocale(), { month: 'short' })}`;

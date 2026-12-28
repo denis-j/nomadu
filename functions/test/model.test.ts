@@ -163,6 +163,14 @@ describe('booking', () => {
     assert.equal(containsCardNumber('card 5500-0000-0000-0004 exp 12/28'), true);
     assert.equal(containsCardNumber('1234567890123456'), false);
     assert.equal(containsCardNumber('Booking 4429871122 confirmed'), false);
+    // A host's number with its country code is not one, even when it passes the check.
+    assert.equal(containsCardNumber('Host +49 151 2345 6788'), false);
+    for (let i = 0; i < 200; i++) assert.equal(containsCardNumber(`Tel. 0049 151 ${23456000 + i}, ab 15 Uhr`), false);
+    assert.equal(containsCardNumber('+4111 1111 1111 1111'), true);
+    assert.equal(containsCardNumber('+49 151 23456789, 4111-1111-1111-1111'), true);
+    for (const gap of [' ', '\n']) for (const card of ['4111 1111 1111 1111', '4111111111111111', '3782 822463 10005']) assert.equal(containsCardNumber(`+49 151 23456789${gap}${card}`), true, card);
+    // Two phone numbers, one per line, are still two phone numbers.
+    for (let i = 0; i < 200; i++) assert.equal(containsCardNumber(`+49 151 ${23456000 + i}\n+49 170 ${5550000 + i}\n2026`), false);
     fails(() => normalizeBooking({ notes: 'pay with 4111 1111 1111 1111' }, null), 'booking.notes');
     fails(() => normalizeOption({ name: 'A', risks: '4111111111111111' }, null, createPlan('j1', stop)), 'risks');
   });

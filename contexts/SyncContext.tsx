@@ -4,6 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { reportError } from '../lib/monitoring';
 import {
   getLastSyncTime,
+  isOffline,
   pushPlans,
   startRealtimeSync,
   stopRealtimeSync,
@@ -22,6 +23,14 @@ const PUSH_DELAY_MS = 2000;
 const TIMELINE_DELAY_MS = 15_000;
 /** Back in the foreground with nothing changed here: sync if the last one is older than this. */
 const FOREGROUND_RESYNC_MS = 30 * 60 * 1000;
+/**
+ * A sync or push that failed is tried again while the app is open: this long
+ * after the failure, then twice as long each time, up to the limit.
+ * Offline they fail at once (see `isOffline` in lib/sync.ts), and nothing
+ * else would send the edit when the signal comes back.
+ */
+const RETRY_MS = 30_000;
+const RETRY_MAX_MS = 5 * 60 * 1000;
 
 type SyncStatus = 'idle' | 'syncing' | 'error';
 
@@ -71,6 +80,27 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     // be pushed into this one before they are wiped.
     const owned = ensureLocalDataOwner(uid);
 
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelay = RETRY_MS;
+    const retryLater = () => {
+      if (!active || retryTimer) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        // In the background this waits for the foreground handler below.
+        if (AppState.currentState === 'active' && dirtyRef.current) sync();
+      }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+    };
+    const sync = () => {
+      owned
+        .then(() => (active ? doSync(uid) : true))
+        .then((ok) => {
+          if (ok) retryDelay = RETRY_MS;
+          else retryLater();
+        })
+        .catch(() => {});
+    };
+
     // Initial sync + start listener. Not when iOS launched the app in the
     // background for a location update: that wake has a few seconds, and a
     // full sync plus five live listeners in it is what the watchdog kills.
@@ -82,7 +112,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       owned
         .then(() => {
           if (!active) return;
-          doSync(uid);
+          sync();
           startRealtimeSync(uid);
         })
         .catch((err) => {
@@ -104,7 +134,11 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         timer = null;
         owned
           .then(() => pushPlans(uid))
-          .catch((err) => reportError(err, 'sync:push-plans'));
+          .catch(() => {
+            // Reported by the step that failed. Unsent still, so the next sync has it.
+            dirtyRef.current = true;
+            retryLater();
+          });
       }, PUSH_DELAY_MS);
     });
 
@@ -121,7 +155,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       if (timelineTimer) clearTimeout(timelineTimer);
       timelineTimer = setTimeout(() => {
         timelineTimer = null;
-        owned.then(() => doSync(uid)).catch(() => {});
+        sync();
       }, TIMELINE_DELAY_MS);
     });
     const appState = AppState.addEventListener('change', (next) => {
@@ -131,7 +165,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const stale = Date.now() - lastOkRef.current > FOREGROUND_RESYNC_MS;
-      if (dirtyRef.current || stale) owned.then(() => doSync(uid)).catch(() => {});
+      if (dirtyRef.current || stale) sync();
     });
 
     return () => {
@@ -141,12 +175,14 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       appState.remove();
       if (timer) clearTimeout(timer);
       if (timelineTimer) clearTimeout(timelineTimer);
+      if (retryTimer) clearTimeout(retryTimer);
       stopRealtimeSync();
     };
   }, [user]);
 
-  const doSync = useCallback(async (uid: string) => {
-    if (syncingRef.current) return;
+  /** False when it failed and should be tried again. */
+  const doSync = useCallback(async (uid: string): Promise<boolean> => {
+    if (syncingRef.current) return true;
     syncingRef.current = true;
     setSyncStatus('syncing');
     // Cleared up front: an edit made while this sync runs sets it again and
@@ -159,12 +195,15 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       const time = await getLastSyncTime(uid);
       setLastSynced(time);
       setSyncStatus('idle');
+      return true;
     } catch (err) {
       dirtyRef.current = true;
       // The UI only shows an error pill, so without this the failure is
-      // invisible to us: nobody reports "the little dot was orange".
-      reportError(err, 'sync');
+      // invisible to us: nobody reports "the little dot was orange". Having
+      // no connection is not a failure.
+      if (!isOffline(err)) reportError(err, 'sync');
       setSyncStatus('error');
+      return false;
     } finally {
       syncingRef.current = false;
     }

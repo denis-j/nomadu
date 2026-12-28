@@ -12,6 +12,11 @@ import { countDays, fromYmd, toYmd } from './days';
  * wifi position lands in the wrong district. So a fix has to be fresh and
  * accurate to count at all, and a change of place has to be seen twice, some
  * time apart, before the timeline believes it.
+ *
+ * The last day of a tracked stay is only the day of its last fix, so tracking
+ * may move it, up to a point. A last day somebody else wrote (a manual entry,
+ * an import, a correction, another device) is final. `Booked` tells the two
+ * apart.
  */
 
 export interface Fix {
@@ -50,6 +55,19 @@ export interface CurrentTrip {
   end_date: string | null;
 }
 
+/**
+ * The stay tracking is carrying, as it last wrote it itself. While the entry
+ * still looks like this, its last day is a tracked one; once it differs,
+ * somebody else decided it.
+ */
+export interface Booked {
+  tripId: number;
+  endDate: string | null;
+}
+
+/** Tracking carries no stay: whatever the current entry says, somebody entered it. */
+export const NOTHING_BOOKED: Booked = { tripId: 0, endDate: null };
+
 /** Readings within this range of the current trip are the same city. */
 export const CITY_RADIUS_KM = 20;
 /** A new place counts once it has been seen this often... */
@@ -60,11 +78,19 @@ export const CONFIRM_AFTER_MS = 20 * 60 * 1000;
 export const MAX_ACCURACY_M = 5000;
 /** A cached position older than this is a memory, not a location. */
 export const MAX_FOREGROUND_AGE_MS = 15 * 60 * 1000;
+/**
+ * More days than this without a fix, and a stay is over rather than lagging.
+ * Same value as MAX_UNTRACKED_GAP_DAYS in visaCalculations.ts, kept as a copy
+ * so a background wake does not load the visa tables.
+ */
+export const MAX_LAG_DAYS = 14;
 
 export type Decision =
   | { kind: 'ignore'; reason: 'inaccurate' | 'stale' }
   | { kind: 'start'; place: Place; date: string }
   | { kind: 'extend'; tripId: number; date: string }
+  /** Still at an entry a person left open: it stays open. */
+  | { kind: 'keep'; tripId: number }
   | { kind: 'pending' }
   | { kind: 'switch'; closeTripId: number; closeDate: string; place: Place; startDate: string };
 
@@ -85,6 +111,25 @@ function sameCandidate(c: Candidate, p: Place): boolean {
   );
 }
 
+/** Whole days between two calendar days, neither of them included. */
+function daysMissing(from: string, to: string): number {
+  return Math.max(0, countDays(fromYmd(from), fromYmd(to)) - 2);
+}
+
+/**
+ * The booked stay on an install from before it was recorded: an entry whose
+ * last known day is the day of the last fix was almost certainly written by it.
+ * The last day may also lie a little before that fix: offline, or on the first
+ * sighting of a new place, that app noted the fix without moving the day.
+ */
+export function assumeBooked(current: CurrentTrip | null, lastFixAt: number | null): Booked {
+  if (!current || lastFixAt == null) return NOTHING_BOOKED;
+  const { end_date } = current;
+  const fixDay = toYmd(new Date(lastFixAt));
+  const behind = end_date !== null && end_date < fixDay && daysMissing(end_date, fixDay) <= MAX_LAG_DAYS;
+  return behind || (end_date ?? current.start_date) === fixDay ? { tripId: current.id, endDate: end_date } : NOTHING_BOOKED;
+}
+
 /**
  * What one fix means for the timeline, given the current trip and what has
  * been seen so far. Returns the decision and the candidate state to persist.
@@ -95,8 +140,10 @@ export function decide(input: {
   fix: Fix;
   pending: Candidate | null;
   lastFixAt: number | null;
+  booked: Booked;
 }): { decision: Decision; pending: Candidate | null } {
-  const { current, place, fix, pending, lastFixAt } = input;
+  const { current, place, fix, lastFixAt, booked } = input;
+  let { pending } = input;
 
   if (fix.accuracy != null && fix.accuracy > MAX_ACCURACY_M) {
     return { decision: { kind: 'ignore', reason: 'inaccurate' }, pending };
@@ -113,8 +160,37 @@ export function decide(input: {
     return { decision: { kind: 'start', place, date }, pending: null };
   }
 
+  // Seen once, weeks ago: no proof of having been there ever since.
+  if (pending && daysMissing(toYmd(new Date(pending.lastSeenAt)), date) > MAX_LAG_DAYS) pending = null;
+
+  // The day this place was first seen, which can lie before this fix.
+  const arrived = pending && sameCandidate(pending, place) ? toYmd(new Date(pending.firstSeenAt)) : date;
+  const tracked = booked.tripId === current.id && booked.endDate === current.end_date;
+  // A tracked stay without a last day was only seen on its first day. One that
+  // a person left open has no last known day: it is meant to go on.
+  const lastDay = current.end_date ?? (tracked ? current.start_date : null);
+  const missing = lastDay ? daysMissing(lastDay, arrived) : 0;
+  // Finished long ago: it keeps its last day, and nobody knows about the time
+  // since. Extending it turned two weeks in May into a stay until December.
+  if (lastDay && missing > MAX_LAG_DAYS) {
+    return {
+      decision: current.end_date
+        ? { kind: 'start', place, date: arrived }
+        : { kind: 'switch', closeTripId: current.id, closeDate: lastDay, place, startDate: arrived },
+      pending: null,
+    };
+  }
+
   if (samePlace(current, place)) {
     // Home again, or the candidate was a glitch. Either way it is forgotten.
+    if (!tracked && current.end_date === null) {
+      return { decision: { kind: 'keep', tripId: current.id }, pending: null };
+    }
+    // Back after a last day that was entered: a new entry. Seen here on the
+    // very next day it is the same stay, whoever wrote the date.
+    if (!tracked && missing > 0) {
+      return { decision: { kind: 'start', place, date }, pending: null };
+    }
     return { decision: { kind: 'extend', tripId: current.id, date }, pending: null };
   }
 
@@ -130,6 +206,10 @@ export function decide(input: {
       // the way a travel day always did.
       let moved = toYmd(new Date(next.firstSeenAt));
       if (moved < current.start_date) moved = current.start_date;
+      // A last day that was entered is not moved to the travel day.
+      if (!tracked && current.end_date !== null) {
+        return { decision: { kind: 'start', place: next.place, date: moved }, pending: null };
+      }
       return {
         decision: { kind: 'switch', closeTripId: current.id, closeDate: moved, place: next.place, startDate: moved },
         pending: null,
@@ -158,8 +238,8 @@ export interface RepairableTrip {
 }
 
 export interface RepairPlan {
-  /** Trips that absorb a neighbour; `end_date` null keeps them open. */
-  extend: { id: number; end_date: string | null }[];
+  /** Trips that absorb a neighbour, and which; `end_date` null keeps them open. */
+  extend: { id: number; end_date: string | null; absorbed: number[] }[];
   /** Trips that were noise. */
   remove: number[];
 }
@@ -195,7 +275,11 @@ function sameTripPlace(a: RepairableTrip, b: RepairableTrip): boolean {
  *     differently named places are left alone here, history may know better,
  *     unless the second is a one-day fragment.
  *  3. A one-day trip wedged between two trips at the same other place is a
- *     glitch, not a day trip. (A cached fix from before the flight.)
+ *     glitch, not a day trip. (A cached fix from before the flight.) Only
+ *     inside one country: across a border it can be a visa run, and removing
+ *     that turned 17 of 60 days into an overstay. Across a border it goes only
+ *     while the same place has another trip starting that day, so a flight day
+ *     that alternates is cleaned up and one crossing always stays.
  *
  * Trips are walked in start order, ties by id, which is the order they were
  * created in.
@@ -205,7 +289,7 @@ export function planRepair(trips: RepairableTrip[], today: string): RepairPlan {
     .map((t) => ({ ...t }))
     .sort((a, b) => (a.start_date < b.start_date ? -1 : a.start_date > b.start_date ? 1 : a.id - b.id));
   const removed = new Set<number>();
-  const extended = new Map<number, string | null>();
+  const extended = new Map<number, { end_date: string | null; absorbed: number[] }>();
   const endOf = (t: RepairableTrip) => t.end_date ?? today;
   const touches = (a: RepairableTrip, b: RepairableTrip) => b.start_date <= addDays(endOf(a), 1);
 
@@ -225,7 +309,8 @@ export function planRepair(trips: RepairableTrip[], today: string): RepairPlan {
       if ((sameDates && sameTripPlace(a, b)) || ((sameName || dayFragment) && touches(a, b))) {
         const end = a.end_date === null || b.end_date === null ? null : (a.end_date > b.end_date ? a.end_date : b.end_date);
         a.end_date = end;
-        extended.set(a.id, end);
+        const absorbed = [a, b].flatMap((x) => extended.get(x.id)?.absorbed ?? []);
+        extended.set(a.id, { end_date: end, absorbed: [...absorbed, b.id] });
         removed.add(b.id);
         changed = true;
         break;
@@ -236,6 +321,8 @@ export function planRepair(trips: RepairableTrip[], today: string): RepairPlan {
         c &&
         sameTripPlace(a, c) &&
         !sameTripPlace(a, b) &&
+        (a.country_code === b.country_code ||
+          live.some((o) => o !== b && o.start_date === b.start_date && sameTripPlace(o, b))) &&
         spanDays(b, today) <= 1 &&
         touches(a, b) &&
         touches(b, c)
@@ -250,7 +337,7 @@ export function planRepair(trips: RepairableTrip[], today: string): RepairPlan {
   // A trip that was extended and later removed is just removed.
   for (const id of removed) extended.delete(id);
   return {
-    extend: [...extended.entries()].map(([id, end_date]) => ({ id, end_date })),
+    extend: [...extended.entries()].map(([id, x]) => ({ id, ...x })),
     remove: [...removed],
   };
 }

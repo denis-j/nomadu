@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
+import { FormScrollView } from '../../../components/FormScrollView';
 import { categoryIcon } from '../../../components/activities/visuals';
-import { TextArea, TextRow } from '../../../components/accommodationForm';
+import { TextArea, TextRow, parseLink } from '../../../components/accommodationForm';
 import { FormField } from '../../../components/FormField';
 import { GlassPill } from '../../../components/GlassPill';
 import { MissingRoute } from '../../../components/MissingRoute';
@@ -20,6 +21,7 @@ import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/dat
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { appLocale } from '../../../lib/i18n/locale';
 import { errorText } from '../../../lib/i18n/errorText';
@@ -100,7 +102,6 @@ function StopChoices({ legs, value, onPick }: { legs: JourneyLeg[]; value: strin
 
 function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyncId: string; legs: JourneyLeg[]; defaultStop: string | null; existing: LocalActivity | null }) {
   const { t } = useTranslation();
-  const router = useRouter();
   const [title, setTitle] = useState(existing?.title ?? '');
   const [category, setCategory] = useState<ActivityCategory>(existing?.category ?? 'sight');
   const [place, setPlace] = useState(existing?.place ?? '');
@@ -109,6 +110,7 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
   const [notes, setNotes] = useState(existing?.notes ?? '');
   const [stop, setStop] = useState<string | null>(existing ? existing.stop_id : defaultStop);
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([title, category, place, address, url, notes, stop]), { saving });
 
   const save = async () => {
     if (saving || !title.trim()) return;
@@ -122,17 +124,17 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
           category,
           place: place || null,
           address: address || null,
-          url: url || null,
+          url: parseLink(url),
           notes: notes.trim() || null,
           ...(placeChanged && { latitude: null, longitude: null }),
         });
         if (stop !== existing.stop_id) await moveActivity(existing.id, stop);
       } else {
-        await addActivity(journeySyncId, stop, { title, category, place: place || null, address: address || null, url: url || null, notes: notes.trim() || null, source: 'manual' });
+        await addActivity(journeySyncId, stop, { title, category, place: place || null, address: address || null, url: parseLink(url), notes: notes.trim() || null, source: 'manual' });
         track({ name: 'activity_added', props: { source: 'manual' } });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.back();
+      close();
       showToast(t('plans.saved'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
@@ -143,7 +145,7 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
   return (
     <>
       <Stack.Screen options={{ title: existing ? t('nav.edit') : t('activities.addSomething'), headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={!title.trim()} busy={saving} /> }} />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={visaFormStyles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('activities.what')}</SectionLabel>
         <Card>
           <FormField
@@ -180,7 +182,7 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
 
         <SectionLabel>{t('activities.where')}</SectionLabel>
         <Card>
-          <TextRow label={t('plans.place')} value={place} onCommit={setPlace} live autoCapitalize="words" />
+          <TextRow label={t('activities.place')} value={place} onCommit={setPlace} live autoCapitalize="words" />
           <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live />
           <TextRow label={t('activities.website')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" last />
         </Card>
@@ -189,7 +191,7 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('activities.notesPlaceholder')} last />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }
@@ -201,13 +203,13 @@ type Placement = 'guess' | string | null;
 
 function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; legs: JourneyLeg[]; defaultStop: string | null }) {
   const { t } = useTranslation();
-  const router = useRouter();
   const [url, setUrl] = useState('');
   const [reading, setReading] = useState(false);
   const [result, setResult] = useState<LinkImport | null>(null);
   const [picks, setPicks] = useState<{ item: ImportedActivity; on: boolean }[]>([]);
   const [placement, setPlacement] = useState<Placement>(defaultStop);
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(!!url.trim() || !!result, { saving });
 
   const pasted = (text: string) => {
     const found = firstUrl(text);
@@ -275,7 +277,7 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
         });
       }
       track({ name: 'activity_added', props: { source: result.source } });
-      router.back();
+      close();
       showToast(items.length === 1 ? t('plans.saved') : t('activities.countSaved', { count: items.length }));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');

@@ -33,6 +33,7 @@ import {
   type ExpenseShare,
 } from '../../lib/expenseModel';
 import { ApiError, send, type Caller } from './api';
+import { todayAt, type DatedPlace } from './userToday';
 
 // ─── Storage ─────────────────────────────────────────────────────────────────
 
@@ -107,8 +108,8 @@ async function store(uid: string, id: string, journeyId: string, stopId: string 
 
 interface JourneyShape {
   stopIds: string[];
-  /** Stops with their dates, to place an expense by its day. */
-  stops: { id: string; start_date: string; end_date: string }[];
+  /** Stops with their dates and place, to put an expense on its day and that day on the right clock. */
+  stops: (DatedPlace & { id: string; end_date: string })[];
   travellerIds: string[];
 }
 
@@ -124,7 +125,13 @@ export function shapeOf(x: FirebaseFirestore.DocumentData): JourneyShape {
   const legs = Array.isArray(x.legs) ? (x.legs as any[]) : [];
   const travellers = Array.isArray(x.travellers) ? (x.travellers as any[]) : [];
   const stops = legs
-    .map((l) => ({ id: String(l?.sync_id ?? ''), start_date: String(l?.start_date ?? ''), end_date: String(l?.end_date ?? '') }))
+    .map((l) => ({
+      id: String(l?.sync_id ?? ''),
+      start_date: String(l?.start_date ?? ''),
+      end_date: String(l?.end_date ?? ''),
+      country_code: String(l?.country_code ?? ''),
+      longitude: typeof l?.longitude === 'number' ? l.longitude : null,
+    }))
     .filter((l) => l.id);
   return {
     stopIds: stops.map((s) => s.id),
@@ -168,8 +175,6 @@ export function checkTravellers(fields: Pick<ExpenseFields, 'paid_by' | 'shares'
     throw new ApiError(400, 'invalid-argument', `Share for unknown traveller ${bad.traveller_id}. The journey's travellers are: ${travellerIds.join(', ') || 'none yet'}.`);
   }
 }
-
-const today = () => new Date().toISOString().slice(0, 10);
 
 /** The sums the app shows, for the list response. */
 export function summaryOf(list: Expense[]) {
@@ -281,12 +286,14 @@ async function route(caller: Caller, req: Request, res: Response, journeyId: str
 /**
  * A new expense. Filed by an agent unless it says otherwise. Split among
  * everyone on the trip when the body says nothing about the split; put on
- * the stop whose days hold its date when the body names none.
+ * the stop whose days hold its date when the body names none. Without a date
+ * it is today's, by the clock of the stop that is running.
  */
 async function create(uid: string, res: Response, journeyId: string, shape: JourneyShape, pathStop: string | undefined, body: Record<string, unknown>): Promise<void> {
   const input: Record<string, unknown> = { source: 'agent', ...body };
   if (input.shares === undefined && input.split_among === undefined && shape.travellerIds.length > 0) input.split_among = shape.travellerIds;
-  const fields = normalizeExpense(input, null, { today: today() });
+  const timezone = (await getFirestore().doc(`users/${uid}`).get()).get('timezone');
+  const fields = normalizeExpense(input, null, { today: todayAt(shape.stops, typeof timezone === 'string' ? timezone : null) });
   checkTravellers(fields, shape.travellerIds);
   const live = await liveExpenses(uid, journeyId);
   if (live.length >= MAX_EXPENSES_PER_JOURNEY) {

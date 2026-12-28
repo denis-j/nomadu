@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActionSheetIOS, ActivityIndicator, Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import Animated, { type SharedValue } from 'react-native-reanimated';
+import { useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
@@ -10,6 +11,7 @@ import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
 import { useChipReveal } from '../hooks/useChipMorph';
 import { useJourneyDocuments } from '../hooks/useJourneyDocuments';
+import { showActionSheet } from '../lib/actionSheet';
 import { deleteJourneyTraveller, getJourneyWithLegs, renameJourneyTraveller, type Journey, type JourneyTraveller } from '../lib/database';
 import { getMemberEditors, inviteUrl, removeMember, setMemberCanEdit, warmUpInvite } from '../lib/sharing';
 import { inviteFriends, leaveTrip, stopSharing } from '../lib/shareActions';
@@ -27,26 +29,30 @@ import { errorText } from '../lib/i18n/errorText';
  */
 export function TravellersContent({
   journeyId,
+  journey,
   open,
   progress,
   onChanged,
   onClose,
 }: {
   journeyId: number;
+  /** The page's own copy, so a change that arrives from elsewhere shows here too. */
+  journey: Journey | null;
   /** Drawn before it is opened, so the chip knows its height; it writes and asks the server only once it was. */
   open: boolean;
   /** Of the chip around it, 0 to 1 (useChipMorph). */
   progress: SharedValue<number>;
-  onChanged: () => void;
+  /** Re-reads the page; the row waits for it. */
+  onChanged: () => Promise<unknown>;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const router = useRouter();
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   const facesStyle = useChipReveal(progress, 1);
   const actionsStyle = useChipReveal(progress, 2);
   const { travellers, owner, uid, refresh } = useJourneyDocuments(journeyId, { ensureSelf: opened });
-  const [journey, setJourney] = useState<Journey | null>(null);
   // Who may plan along, as the shared trip says. Read live, not stored: the
   // owner changes it here, and it is only ever needed while this is open.
   const [editors, setEditors] = useState<Set<string>>(new Set());
@@ -66,19 +72,15 @@ export function TravellersContent({
   }, [opened, syncId, sharedTrip]);
 
   const reload = useCallback(async () => {
-    setJourney(await getJourneyWithLegs(journeyId));
+    await onChanged();
     await refresh();
     await loadEditors();
-    onChanged();
-  }, [journeyId, refresh, onChanged, loadEditors]);
+  }, [refresh, onChanged, loadEditors]);
 
+  // Read again each time it opens: another phone may have changed it.
   useEffect(() => {
-    getJourneyWithLegs(journeyId).then(setJourney);
-  }, [journeyId]);
-
-  useEffect(() => {
-    loadEditors();
-  }, [loadEditors]);
+    if (open) loadEditors();
+  }, [open, loadEditors]);
 
   const isOwner = !owner;
   const people = avatarPeople(travellers, uid, owner).filter((p) => !removing.has(p.key));
@@ -110,7 +112,7 @@ export function TravellersContent({
     const isMember = !!trav.uid && trav.uid !== uid;
     Alert.alert(
       t('comp.removeNamedTitle', { name: travellerName(p.label) }),
-      isMember ? t('comp.removeMemberBody') : t('comp.theirDocsStay'),
+      isMember && shared ? t('comp.removeMemberBody') : t('comp.theirDocsStay'),
       [
         { text: t('common.cancel'), style: 'cancel' },
         {
@@ -177,22 +179,20 @@ export function TravellersContent({
       t('comp.removeFromTrip'),
       t('common.cancel'),
     ];
-    ActionSheetIOS.showActionSheetWithOptions(
-      {
-        title: travellerName(p.label),
-        message: member ? (editing ? t('comp.canAddChange') : t('comp.canView')) : undefined,
-        options,
-        destructiveButtonIndex: options.length - 2,
-        cancelButtonIndex: options.length - 1,
-      },
-      (i) => {
-        const choice = options[i];
-        if (choice === t('comp.rename')) rename(byKey.get(p.key)!);
-        else if (choice === t('comp.allowEditing')) toggleEditing(byKey.get(p.key)!, p, true);
-        else if (choice === t('comp.stopEditing')) toggleEditing(byKey.get(p.key)!, p, false);
-        else if (choice === t('comp.removeFromTrip')) remove(byKey.get(p.key)!, p);
-      },
-    );
+    const menu = {
+      title: travellerName(p.label),
+      message: member ? (editing ? t('comp.canAddChange') : t('comp.canView')) : undefined,
+      options,
+      destructiveButtonIndex: options.length - 2,
+      cancelButtonIndex: options.length - 1,
+    };
+    showActionSheet(menu, (i) => {
+      const choice = options[i];
+      if (choice === t('comp.rename')) rename(byKey.get(p.key)!);
+      else if (choice === t('comp.allowEditing')) toggleEditing(byKey.get(p.key)!, p, true);
+      else if (choice === t('comp.stopEditing')) toggleEditing(byKey.get(p.key)!, p, false);
+      else if (choice === t('comp.removeFromTrip')) remove(byKey.get(p.key)!, p);
+    });
   };
 
   // Only the first invite takes a moment; the server is woken as this opens.
@@ -215,6 +215,18 @@ export function TravellersContent({
     if (!journey || busy) return;
     // Until the row itself is gone, not only until the server answered.
     stopSharing(journey, () => setBusy('stop')).then(reload).finally(() => setBusy(null));
+  };
+
+  const leave = async () => {
+    if (!journey) return;
+    await leaveTrip(journey);
+    // Gone from this phone: there is no page left to show. Still here when
+    // it was cancelled or failed.
+    if (!(await getJourneyWithLegs(journeyId))) {
+      router.back();
+      return;
+    }
+    onClose();
   };
 
   return (
@@ -262,7 +274,7 @@ export function TravellersContent({
             ) : null}
           </>
         ) : (
-          <Row icon="exit-outline" title={t('plans.leaveTrip')} destructive last onPress={() => journey && leaveTrip(journey).then(async () => { onChanged(); onClose(); })} />
+          <Row icon="exit-outline" title={t('plans.leaveTrip')} destructive last onPress={leave} />
         )}
       </Animated.View>
     </View>

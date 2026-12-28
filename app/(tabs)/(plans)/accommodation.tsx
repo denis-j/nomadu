@@ -36,7 +36,10 @@ import {
   type AccommodationStatus,
 } from '../../../lib/accommodationModel';
 import { toYmd, formatDayRange } from '../../../lib/days';
-import { cityCoords, forwardGeocode } from '../../../lib/geocoding';
+import { askGeocoder, isJustTheCity } from '../../../lib/activityPlaces';
+import { amountText } from '../../../lib/amounts';
+import { formatAmount } from '../../../lib/expenseModel';
+import { cityCoords } from '../../../lib/geocoding';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { errorText } from '../../../lib/i18n/errorText';
@@ -91,7 +94,7 @@ function optionLine(o: AccommodationOption, t: TFunc): string {
   return [
     o.platform,
     nightly !== null && o.currency ? `${formatMoney(nightly, o.currency)}${t('accommodation.perNightUnit')}` : null,
-    o.rating !== null ? `★ ${o.rating}${o.rating_scale === 10 ? '/10' : ''}` : null,
+    o.rating !== null ? `★ ${amountText(o.rating)}${o.rating_scale === 10 ? '/10' : ''}` : null,
   ].filter(Boolean).join(' · ');
 }
 
@@ -125,19 +128,9 @@ type Point = { latitude: number; longitude: number };
 /** A street or two around a place; a city and its surroundings around a stop, as on the stop's sheet. */
 const PLACE_SPAN = 0.012;
 const CITY_SPAN = 0.4;
-/** Closer than this to the city's own point, a result is the city, not the place. */
-const CITY_CENTRE_M = 400;
 
 /** Answers kept for the session: the geocoder is rate-limited and an address does not move. */
 const points = new Map<string, Point | null>();
-
-function metres(a: Point, b: Point): number {
-  const rad = Math.PI / 180;
-  const dLat = (b.latitude - a.latitude) * rad;
-  const dLng = (b.longitude - a.longitude) * rad;
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLng / 2) ** 2;
-  return 2 * 6371000 * Math.asin(Math.sqrt(h));
-}
 
 /**
  * The point for the map on top: the place's address where there is one and
@@ -156,9 +149,16 @@ function useHeroPoint(address: string | null, city: string, country: string, cou
       let place: Point | null = null;
       if (address) {
         const key = `addr:${address}|${city}`;
-        place = points.has(key) ? points.get(key)! : await forwardGeocode(`${address}, ${city}, ${country}`);
-        points.set(key, place);
-        if (place && cityPoint && metres(place, cityPoint) < CITY_CENTRE_M) place = null;
+        if (points.has(key)) place = points.get(key)!;
+        else {
+          try {
+            const found = await askGeocoder(`${address}, ${city}, ${country}`);
+            if (found && !(await isJustTheCity(found, city, country, countryCode))) place = found;
+            points.set(key, place);
+          } catch {
+            // No connection: not remembered, the next look asks again.
+          }
+        }
       }
       if (cancelled) return;
       if (place) setHero({ point: place, span: PLACE_SPAN });
@@ -220,8 +220,9 @@ export default function AccommodationScreen() {
   const view: AccommodationPlan = plan ?? draft;
   const primary = primaryOption(view);
   const booking = view.booking;
-  const booked = !!booking && !!primary;
-  const hero = useHeroPoint(primary ? booking?.address ?? primary.address : null, params.city ?? '', params.country ?? '', params.countryCode ?? '');
+  // A booking stands on its own: the place it was for may be off the list, or never on it.
+  const booked = !!booking;
+  const hero = useHeroPoint(booking?.address ?? primary?.address ?? null, params.city ?? '', params.country ?? '', params.countryCode ?? '');
 
   // The first write creates the row (startAccommodation returns an existing
   // one untouched, so a second write racing the first is harmless).
@@ -294,11 +295,11 @@ export default function AccommodationScreen() {
   // The third tile: what this stay costs, as far as that is known.
   const nightly = primary ? optionNightlyPrice(primary) : null;
   const money = booking && booking.price !== null && booking.currency
-    ? { label: t('accommodation.paid'), value: String(booking.price), unit: booking.currency }
+    ? { label: t('accommodation.paid'), value: formatAmount(booking.price), unit: booking.currency }
     : primary && nightly !== null && primary.currency
-      ? { label: t('plans.perNight'), value: String(nightly), unit: primary.currency }
+      ? { label: t('plans.perNight'), value: formatAmount(nightly), unit: primary.currency }
       : req.budget_per_night !== null && req.currency
-        ? { label: t('accommodation.budget'), value: String(req.budget_per_night), unit: t('accommodation.budgetUnit', { currency: req.currency }) }
+        ? { label: t('accommodation.budget'), value: formatAmount(req.budget_per_night), unit: t('accommodation.budgetUnit', { currency: req.currency }) }
         : { label: t('accommodation.budget'), value: t('accommodation.open') };
 
   // The booking, one row each; only what is filled in. The address is on
@@ -317,7 +318,7 @@ export default function AccommodationScreen() {
       icon="bed-outline"
       title={o.name}
       sub={optionLine(o, t) || o.address || undefined}
-      right={o.score !== null ? <StatusChip label={String(o.score)} /> : undefined}
+      right={o.score !== null ? <StatusChip label={amountText(o.score)} /> : undefined}
       onPress={() => openOption(o)}
     />
   );
@@ -425,7 +426,9 @@ export default function AccommodationScreen() {
                   {address ? (
                     <LinkCard icon="navigate-outline" title={t('stayOption.directions')} sub={address} onPress={() => Linking.openURL(mapsUrl(address))} />
                   ) : null}
-                  <LinkCard icon="bed-outline" title={t('accommodation.theListing')} sub={optionLine(primary!, t) || t('accommodation.priceRatingNotes')} onPress={() => openOption(primary!)} />
+                  {primary ? (
+                    <LinkCard icon="bed-outline" title={t('accommodation.theListing')} sub={optionLine(primary, t) || t('accommodation.priceRatingNotes')} onPress={() => openOption(primary)} />
+                  ) : null}
                 </Section>
 
                 {others.length > 0 && (
@@ -434,6 +437,11 @@ export default function AccommodationScreen() {
                     right={<SectionControl label={othersOpen ? t('accommodation.hide') : t('accommodation.show')} onPress={() => { Haptics.selectionAsync(); animate(); setOthersOpen((v) => !v); }} />}
                   >
                     {othersOpen && others.map(optionRow)}
+                  </Section>
+                )}
+                {!primary && !readOnly && (
+                  <Section title={t('accommodation.places')}>
+                    <SlotCard icon="add" title={t('accommodation.addPlace')} sub={view.options.length ? t('accommodation.oneMoreCompare') : t('accommodation.aHotelFlat')} onPress={addOption} />
                   </Section>
                 )}
               </>

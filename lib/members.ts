@@ -16,6 +16,8 @@ export interface MemberTraveller {
   sort_order: number;
   uid?: string | null;
   avatar?: string | null;
+  /** The owner gave them another name than their account has; it stays. */
+  renamed?: boolean;
 }
 
 /** The traveller id of a member, per trip (the local index on sync ids is global). */
@@ -37,8 +39,9 @@ export function withMember<T extends MemberTraveller>(
   const own = travellers.findIndex((t) => t.uid === member.uid);
   if (own >= 0) {
     const t = travellers[own];
-    if (t.name === member.name && (t.avatar ?? null) === avatar) return travellers;
-    return travellers.map((x, i) => (i === own ? { ...x, name: member.name, avatar } : x));
+    const name = t.renamed ? t.name : member.name;
+    if (t.name === name && (t.avatar ?? null) === avatar) return travellers;
+    return travellers.map((x, i) => (i === own ? { ...x, name, avatar } : x));
   }
   const key = member.name.trim().toLowerCase();
   const byName = travellers.findIndex((t) => !t.uid && t.name.trim().toLowerCase() === key);

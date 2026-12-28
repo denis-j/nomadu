@@ -17,6 +17,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { httpsCallable, type FunctionsError } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
 import { identifyUser, logOutUser } from './revenueCat';
+import { forgetStashedDocuments } from './documentStash';
 import { wipeLocalData } from './localOwner';
 import { stopRealtimeSync, syncAll } from './sync';
 import { track } from './analytics';
@@ -108,7 +109,12 @@ export async function signInWithGoogleToken(idToken: string) {
 }
 
 export async function resetPassword(email: string) {
-  await sendPasswordResetEmail(auth, email);
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (err) {
+    // Whether there is an account with this address is nobody else's business.
+    if ((err as { code?: unknown } | null)?.code !== 'auth/user-not-found') throw err;
+  }
 }
 
 /** How long sign-out waits for the last push before giving up on it. */
@@ -116,9 +122,10 @@ const FINAL_SYNC_TIMEOUT_MS = 6000;
 
 export async function signOut() {
   // The local data stays on the phone for this account, but if a different
-  // account signs in next it is wiped (see lib/localOwner.ts). One last
-  // sync first, so an edit made offline is not lost with it. Bounded: a
-  // phone with no connection still signs out.
+  // account signs in next it is wiped (see lib/localOwner.ts), except for the
+  // documents, which wait for this account's return. One last sync first, so
+  // an edit made offline is not lost with it. Bounded: a phone with no
+  // connection still signs out.
   const uid = auth.currentUser?.uid;
   if (uid) {
     await Promise.race([
@@ -168,6 +175,9 @@ export async function deleteAccount(): Promise<void> {
   // All of it: journeys, visas, stays and document files too, which would
   // otherwise be pushed into whichever account signs in next.
   await wipeLocalData().catch(() => {});
+  try {
+    forgetStashedDocuments(user.uid);
+  } catch {}
 
   // Everything this app writes is either uid-scoped or "@"-prefixed. The user
   // is leaving, so both go: preferences, badge progress, notification dedup

@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { StyleSheet, Text, View } from 'react-native';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
-import { MoneyRow, TextArea, TextRow, amountText, parseAmount } from '../../../components/accommodationForm';
+import { FormScrollView } from '../../../components/FormScrollView';
+import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { Card, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
@@ -14,6 +15,7 @@ import { primaryOption } from '../../../lib/accommodationModel';
 import { currencyForCountry } from '../../../lib/currencies';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { errorText } from '../../../lib/i18n/errorText';
 
@@ -39,12 +41,12 @@ export default function StayBookingSheet() {
   if (!params.stopSyncId) return <MissingRoute title={t('nav.booking')} message={t('plans.stayGone')} />;
   if (!loaded) return <Stack.Screen options={{ title: t('nav.booking') }} />;
   if (!plan) return <MissingRoute title={t('nav.booking')} message={t('plans.pickPlaceFirst')} />;
-  return <Form key={plan.updated_at} plan={plan} params={params} />;
+  // Not keyed by the plan's version: a sync arriving while typing emptied the form.
+  return <Form key={params.stopSyncId} plan={plan} params={params} />;
 }
 
 function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const b = plan.booking;
   const primary = (params.optionId ? plan.options.find((o) => o.id === params.optionId) : null) ?? primaryOption(plan);
   // Booking a different place than before: its own price and address, not the old booking's.
@@ -64,6 +66,7 @@ function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
   const [reviewRating, setReviewRating] = useState(amountText(b?.review_rating ?? null));
   const [reviewText, setReviewText] = useState(b?.review_text ?? '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([reference, url, price, price && currency, address, checkIn, checkOut, contact, notes, reviewRating, reviewText]), { saving });
 
   const save = async () => {
     if (saving) return;
@@ -72,8 +75,8 @@ function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
       await saveAccommodationBooking(params.stopSyncId, {
         ...(params.optionId && { option_id: params.optionId }),
         booking_reference: reference.trim() || null,
-        booking_url: url.trim() || null,
-        price: parseAmount(price),
+        booking_url: parseLink(url),
+        price: parseAmount(price, currency.trim()),
         currency: currency.trim() || null,
         address: address.trim() || null,
         check_in_info: checkIn.trim() || null,
@@ -83,7 +86,7 @@ function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
         ...(afterStay && { review_rating: parseAmount(reviewRating), review_text: reviewText.trim() || null }),
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(b && !fresh ? t('plans.saved') : t('plans.booked'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
@@ -99,7 +102,7 @@ function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
           headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={saving} />,
         }}
       />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={visaFormStyles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         {primary && (
           <>
             <SectionLabel>{t('plans.place')}</SectionLabel>
@@ -146,7 +149,7 @@ function Form({ plan, params }: { plan: LocalAccommodation; params: Params }) {
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.anythingElse')} last />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

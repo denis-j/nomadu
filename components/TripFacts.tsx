@@ -1,7 +1,7 @@
 import { StatRow, StatTile } from './StatTile';
 import { useTranslation } from '../contexts/LanguageContext';
 import type { JourneyLeg } from '../lib/database';
-import { tileAmount, totals, type Expense } from '../lib/expenseModel';
+import { tileAmount, tripTotals, type Expense } from '../lib/expenseModel';
 import { appLocale } from '../lib/i18n/locale';
 import { routeKm, type RoutePoint } from '../lib/tripPhase';
 
@@ -12,7 +12,7 @@ import { routeKm, type RoutePoint } from '../lib/tripPhase';
 export function TripFacts({ legs, route, expenses }: { legs: JourneyLeg[]; route: RoutePoint[]; expenses: Expense[] }) {
   const { t } = useTranslation();
   const countries = new Set(legs.map((l) => l.country_code).filter(Boolean)).size;
-  const sums = totals(expenses);
+  const sums = tripTotals(expenses);
   const km = routeKm(route);
   return (
     <StatRow>

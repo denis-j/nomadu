@@ -4,9 +4,9 @@ import Animated, {
   useSharedValue, useAnimatedStyle,
   withTiming, withSpring,
   FadeIn, FadeOut,
+  type SharedValue,
 } from 'react-native-reanimated';
 import {
-  ActionSheetIOS,
   ActivityIndicator,
   Alert,
   LayoutAnimation,
@@ -30,9 +30,9 @@ import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
 import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { consumePendingActivities, consumePendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
-import { useJourneyExpenses } from '../../../hooks/useExpenses';
+import { myTravellerId, useJourneyExpenses } from '../../../hooks/useExpenses';
 import { ACTIVITIES_UI } from '../../../lib/activityModel';
-import { balances, formatAmount, totals } from '../../../lib/expenseModel';
+import { formatAmount, openBalances, tripTotals } from '../../../lib/expenseModel';
 import { planChipShort, statusColor } from '../../../components/accommodationForm';
 import type { LocalAccommodation } from '../../../lib/accommodations';
 import { TripFacts } from '../../../components/TripFacts';
@@ -46,26 +46,28 @@ import { CHIP_OPEN, useChipMorph } from '../../../hooks/useChipMorph';
 import { renameTrip } from '../../../lib/renameTrip';
 import { warmUpInvite } from '../../../lib/sharing';
 import { useAuth } from '../../../hooks/useAuth';
+import { useCloudRefresh } from '../../../hooks/useCloudRefresh';
 import { EmptyState } from '../../../components/EmptyState';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import {
-  JourneyLeg, TransportType,
+  Journey, JourneyLeg, TransportType,
   parseDate,
   getAllTripsRaw,
   getJourneyWithLegs,
   reorderJourneyLegs,
 } from '../../../lib/database';
+import { showActionSheet } from '../../../lib/actionSheet';
 import { deleteJourneyWithDocuments } from '../../../lib/documents';
 import { inviteFriends, leaveTrip, stopSharing } from '../../../lib/shareActions';
 import { getCitizenship, getHasFixedResidence } from '../../../lib/onboarding';
-import { calculateAllVisaStatuses, VisaStatus } from '../../../lib/visaCalculations';
+import { calculateAllVisaStatuses, visaForStop, VisaStatus } from '../../../lib/visaCalculations';
 import { getAllUserVisas } from '../../../lib/userVisas';
 import { calculateAllTaxStatuses, TaxStatus } from '../../../lib/taxCalculations';
-import { SCHENGEN_COUNTRIES, getRuleForCitizen } from '../../../constants/visaRules';
 import { chainDates, countDays, fromYmd, toYmd, formatDayRange } from '../../../lib/days';
 import { getCountryCode } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { activeLanguage } from '../../../lib/i18n/locale';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 import { Flag } from '../../../components/Flag';
@@ -426,6 +428,7 @@ const FACE = 22;
  */
 function TripMorphChip({
   journeyId,
+  journey,
   title,
   legs,
   ready,
@@ -438,6 +441,7 @@ function TripMorphChip({
   maxWidth,
 }: {
   journeyId: number;
+  journey: Journey | null;
   title: string;
   legs: JourneyLeg[];
   ready: boolean;
@@ -447,7 +451,7 @@ function TripMorphChip({
   open: boolean;
   onToggle: () => void;
   onLongPress: () => void;
-  onChanged: () => void;
+  onChanged: () => Promise<unknown>;
   /** Room between the two discs when closed; the screen's width minus 32 when open. */
   maxWidth: { closed: number; open: number };
 }) {
@@ -545,7 +549,7 @@ function TripMorphChip({
           accessibilityElementsHidden={!open}
           importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
         >
-          <TravellersContent journeyId={journeyId} open={open} progress={progress} onChanged={onChanged} onClose={onToggle} />
+          <TravellersContent journeyId={journeyId} journey={journey} open={open} progress={progress} onChanged={onChanged} onClose={onToggle} />
         </View>
       )}
     </Animated.View>
@@ -576,12 +580,32 @@ function tripSpan(legs: JourneyLeg[], t: (key: string, params?: Record<string, s
   return { start, end, totalDays, codes, range, status };
 }
 
+/**
+ * The page's ground behind the clock and the bar once the map has scrolled
+ * away: this screen has no native header to do it, and the text of the cards
+ * ran straight through the status bar.
+ */
+function BarFade({ scrollY, from, height }: { scrollY: SharedValue<number>; from: number; height: number }) {
+  const style = useAnimatedStyle(() => ({
+    opacity: interpolate(scrollY.value, [from, from + 60], [0, 1], Extrapolation.CLAMP),
+  }));
+  return (
+    <Animated.View pointerEvents="none" style={[styles.mapFade, { height }, style]}>
+      <LinearGradient
+        colors={[Colors.background + 'F2', Colors.background + 'F2', Colors.background + '00']}
+        locations={[0, 0.6, 1]}
+        style={{ flex: 1 }}
+      />
+    </Animated.View>
+  );
+}
+
 // ─── Leg Card ─────────────────────────────────────────────────────────────────
 
 function visaChipColor(status: VisaStatus['status']) {
   if (status === 'exceeded') return Colors.error;
   if (status === 'critical') return Colors.error;
-  if (status === 'warning') return Colors.warning;
+  if (status === 'warning' || status === 'visa_needed') return Colors.warning;
   return Colors.success;
 }
 
@@ -623,12 +647,7 @@ const LegCard = React.memo(function LegCard({
   const { t, countryName } = useTranslation();
   const days = legDays(leg.start_date, leg.end_date);
 
-  const isSchengen = !!leg.country_code && (SCHENGEN_COUNTRIES as readonly string[]).includes(leg.country_code);
-
   // ── Tracked-trip context (current historical usage) ──────────────────────────
-  const trackedVisa = !leg.country_code ? undefined : isSchengen
-    ? visaStatuses.find((v) => v.destinationCode === 'SCHENGEN')
-    : visaStatuses.find((v) => v.destinationCode === leg.country_code);
   const trackedTax = !leg.country_code ? undefined : taxStatuses.find(
     (t) => t.countryCode === leg.country_code && t.status !== 'safe',
   );
@@ -637,17 +656,8 @@ const LegCard = React.memo(function LegCard({
   const TAX_THRESHOLD = 183;
   const plannedDays = days; // already calculated above
 
-  // Visa: project the leg against the rule that applies to THIS passport. The
-  // citizenship-agnostic default used to answer here, which told a German
-  // planning a first US trip "12d > 0d visa" although ESTA gives them 90.
-  // Rules with no trackable allowance (visa required, e-visa) get no number.
-  const visaRule = citizenshipCode && leg.country_code
-    ? getRuleForCitizen(citizenshipCode, leg.country_code)
-    : null;
-  const visaLimit = visaRule && visaRule.ruleType !== 'visa_required'
-    ? visaRule.allowedDays
-    : undefined;
-  const plannedVisaExceeds = visaLimit !== undefined && plannedDays > visaLimit;
+  // Visa: the leg against the user's own visa, or the rule for THIS passport.
+  const visa = visaForStop(leg, visaStatuses, citizenshipCode);
 
   // Tax: any stay ≥ 183 days is a risk
   const plannedTaxExceeds = plannedDays >= TAX_THRESHOLD;
@@ -656,26 +666,28 @@ const LegCard = React.memo(function LegCard({
   interface Chip { label: string; color: string; icon?: keyof typeof Ionicons.glyphMap }
   const chips: Chip[] = [];
 
-  // A green "180d left" under every Thai stop is noise: say it once per
-  // country, and always when it is a warning.
-  if (trackedVisa && (trackedVisa.status !== 'ok' || firstInCountry)) {
-    const color = visaChipColor(trackedVisa.status);
-    const label = isSchengen
-      ? t('trip.schengenLeft', { days: trackedVisa.daysRemaining })
-      : t('trip.visaLeft', { days: trackedVisa.daysRemaining });
-    chips.push({ label, color });
-  } else if (!trackedVisa && plannedVisaExceeds) {
-    // No tracked data but this leg alone exceeds the limit
-    const label = isSchengen
-      ? t('trip.schengenExceeds', { days: plannedDays, limit: visaLimit! })
-      : t('trip.visaExceeds', { days: plannedDays, limit: visaLimit! });
-    chips.push({ label, color: Colors.error });
+  // A missing visa and a stay that is too long are said on every stop. A green
+  // "180d left" under every Thai stop is noise: say it once per country.
+  if (visa?.kind === 'needed') {
+    chips.push({ label: t('visa.statusVisaNeeded'), color: visaChipColor(visa.status) });
+  } else if (visa?.kind === 'exceeds') {
+    const label = visa.schengen
+      ? t('trip.schengenExceeds', { days: visa.days, limit: visa.limit })
+      : t('trip.visaExceeds', { days: visa.days, limit: visa.limit });
+    chips.push({ label, color: visaChipColor(visa.status) });
+  } else if (visa && (visa.status !== 'ok' || firstInCountry)) {
+    const label = visa.kind === 'valid'
+      ? t('trip.visaValid')
+      : visa.schengen
+        ? t('trip.schengenLeft', { days: visa.limit })
+        : t('trip.visaLeft', { days: visa.limit });
+    chips.push({ label, color: visaChipColor(visa.status) });
   }
 
   if (trackedTax) {
     const color = taxChipColor(trackedTax.status);
     chips.push({ label: t('trip.taxChip', { present: trackedTax.daysPresent, threshold: trackedTax.thresholdDays }), color });
-  } else if (plannedTaxExceeds && !trackedVisa) {
+  } else if (plannedTaxExceeds) {
     // Only show projected tax if not already covered by tracked data
     chips.push({ label: t('trip.taxRiskChip', { days: plannedDays, threshold: TAX_THRESHOLD }), color: Colors.error });
   }
@@ -774,17 +786,25 @@ const LegCard = React.memo(function LegCard({
   // card must not sit on its first, chipless frame when they do.
   prev.visaStatuses === next.visaStatuses &&
   prev.taxStatuses === next.taxStatuses &&
-  prev.citizenshipCode === next.citizenshipCode
+  prev.citizenshipCode === next.citizenshipCode &&
+  // Both change with whether the trip may be edited: a friend who is let in,
+  // or no longer is, needs the new tap and the drag at once.
+  prev.onPress === next.onPress &&
+  !!prev.onDrag === !!next.onDrag
 );
 
 /** "1,240 EUR · you get back 30" under the expenses card; what it is for while empty. */
 function expensesSummary(list: { amount: number; currency: string; paid_by: string | null; shares: { traveller_id: string; amount: number }[]; deleted: boolean }[], meId: string | null, travellers: number, t: TFunc): string {
   if (list.length === 0) return travellers > 1 ? t('trip.expensesEmptyShared') : t('trip.expensesEmptySolo');
-  const sums = totals(list);
+  const sums = tripTotals(list);
   const main = `${formatAmount(sums[0].total)} ${sums[0].currency}`;
   const extra = sums.length > 1 ? ` +${sums.length - 1}` : '';
-  const net = meId ? balances(list).find((b) => b.traveller_id === meId && b.currency === sums[0].currency)?.net ?? 0 : 0;
-  const you = net > 0.004 ? t('trip.youGetBack', { amount: formatAmount(net) }) : net < -0.004 ? t('trip.youOwe', { amount: formatAmount(-net) }) : t('trip.allSettled');
+  // As on the expenses page: even in the main currency, another one can still be open.
+  const open = openBalances(list, meId);
+  const mine = open.find((b) => b.currency === sums[0].currency) ?? open[0];
+  if (!mine) return `${main}${extra} · ${t('trip.allSettled')}`;
+  const amount = `${formatAmount(Math.abs(mine.net))}${mine.currency === sums[0].currency ? '' : ` ${mine.currency}`}`;
+  const you = mine.net > 0 ? t('trip.youGetBack', { amount }) : t('trip.youOwe', { amount });
   return `${main}${extra} · ${you}`;
 }
 
@@ -1059,7 +1079,7 @@ function AISuggestionsSection({
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 export default function JourneyDetailScreen() {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const router = useRouter();
   const { id, travellers: openTravellersParam } = useLocalSearchParams<{ id: string; travellers?: string }>();
   const journeyId = Number(id);
@@ -1102,7 +1122,9 @@ export default function JourneyDetailScreen() {
   const [visaLoaded, setVisaLoaded] = useState(!user?.uid || !!known);
   const visaTaxRef = useRef<{ visaTaxContext: string } | null>(null);
 
-  useEffect(() => {
+  // Again on focus and after a sync, like the stop's sheet (useVisaTracker):
+  // a visa added in the Tracking tab left "visa needed" on the card.
+  const refreshVisaTax = useCallback(() => {
     const uid = user?.uid;
     if (!uid) {
       setVisaLoaded(true);
@@ -1117,6 +1139,11 @@ export default function JourneyDetailScreen() {
       .then(([citizenship, trips, hasFixedResidence, userVisas]) => {
         if (!citizenship) {
           console.log('[JourneyDetail] no citizenship set, skipping visa/tax');
+          lastVisaTax.delete(uid);
+          setCitizenshipCode(null);
+          setVisaStatuses([]);
+          setTaxStatuses([]);
+          visaTaxRef.current = null;
           return;
         }
         const visa = calculateAllVisaStatuses(trips, citizenship.countryCode, userVisas);
@@ -1143,6 +1170,8 @@ export default function JourneyDetailScreen() {
       .catch((e) => console.error('[JourneyDetail] visa/tax load failed:', e))
       .finally(() => setVisaLoaded(true));
   }, [user?.uid]);
+  useFocusEffect(refreshVisaTax);
+  useCloudRefresh(refreshVisaTax);
 
   // Over once its last day is (lib/tripPhase.ts); nothing to switch by hand.
   const ended = isPastTrip((journey?.legs ?? []).reduce((max, l) => (l.end_date > max ? l.end_date : max), ''));
@@ -1173,13 +1202,15 @@ export default function JourneyDetailScreen() {
       if (!force) {
         const raw = await AsyncStorage.getItem(cacheKey);
         if (raw) {
-          const { suggestions: cached, fingerprint, pref } = JSON.parse(raw);
-          if (fingerprint === legFingerprint(journey.legs) && (pref ?? '') === (preference ?? '') && cached?.length > 0) {
+          // Without a language it is from before there was another one than English.
+          const { suggestions: cached, fingerprint, pref, language: written = 'en' } = JSON.parse(raw);
+          if (written === activeLanguage() && fingerprint === legFingerprint(journey.legs) && (pref ?? '') === (preference ?? '') && cached?.length > 0) {
             setSuggestions(cached);
             return;
           }
         }
       }
+      const asked = activeLanguage();
       const result = await suggestNextStops(
         journey.title,
         journey.legs.map((l) => ({
@@ -1189,11 +1220,14 @@ export default function JourneyDetailScreen() {
         visaTaxRef.current?.visaTaxContext,
         preference,
       );
+      // Switched meanwhile: the answer in the new language is on its way.
+      if (asked !== activeLanguage()) return;
       setSuggestions(result);
       await AsyncStorage.setItem(cacheKey, JSON.stringify({
         suggestions: result,
         fingerprint: legFingerprint(journey.legs),
         pref: preference ?? '',
+        language: asked,
       }));
     } catch (err) {
       console.error('[AI] suggestNextStops failed:', err);
@@ -1225,7 +1259,7 @@ export default function JourneyDetailScreen() {
       if (!collapsed) loadSuggestions(false, pref || undefined);
     })();
     return () => { cancelled = true; };
-  }, [journey?.id, journey?.legs.length, ended]);
+  }, [journey?.id, journey?.legs.length, ended, language]);
 
   const toggleSuggestions = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1233,8 +1267,9 @@ export default function JourneyDetailScreen() {
     LayoutAnimation.configureNext(LayoutAnimation.create(280, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity));
     setSuggestionsCollapsed(next);
     AsyncStorage.setItem(collapsedKey, next ? '1' : '0').catch(() => {});
-    if (!next && suggestions.length === 0) loadSuggestions(false, aiPreference || undefined);
-  }, [suggestionsCollapsed, suggestions.length, aiPreference, loadSuggestions, collapsedKey]);
+    // Also with some there: the stops or the language may have changed while it was closed.
+    if (!next) loadSuggestions(false, aiPreference || undefined);
+  }, [suggestionsCollapsed, aiPreference, loadSuggestions, collapsedKey]);
 
   const refineSuggestions = useCallback((pref: string) => {
     setAiPreference(pref);
@@ -1355,7 +1390,7 @@ export default function JourneyDetailScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (followed) {
       const options = [...(readOnly ? [] : [t('trip.rename')]), t('plans.leaveTrip'), t('common.cancel')];
-      ActionSheetIOS.showActionSheetWithOptions(
+      showActionSheet(
         { title: journey.title, options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1 },
         async (i) => {
           if (options[i] === t('trip.rename')) {
@@ -1371,7 +1406,7 @@ export default function JourneyDetailScreen() {
     const shared = !!journey.share_code;
     if (!shared) warmUpInvite();
     const options = [t('plans.inviteFriends'), ...(shared ? [t('plans.stopSharing')] : []), t('trip.rename'), t('plans.deleteTrip'), t('common.cancel')];
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { title: journey.title, options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1 },
       (i) => {
         const rename = shared ? 2 : 1;
@@ -1405,16 +1440,16 @@ export default function JourneyDetailScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setTravellersOpen(false);
   }, []);
-  const travellersChanged = useCallback(() => {
-    refresh();
-    docs.refresh();
-  }, [refresh, docs.refresh]);
+  const travellersChanged = useCallback(() => Promise.all([refresh(), docs.refresh()]), [refresh, docs.refresh]);
 
   const people = useMemo(
     () => avatarPeople(docs.travellers, docs.uid, journey?.shared_owner_uid ? { shared_owner_uid: journey.shared_owner_uid, shared_owner_name: journey.shared_owner_name } : null),
     [docs.travellers, docs.uid, journey?.shared_owner_uid, journey?.shared_owner_name],
   );
 
+
+  const scrollY = useSharedValue(0);
+  const onScrollOffset = useCallback((y: number) => { scrollY.value = y; }, [scrollY]);
 
   // ─── Timeline line offset ──────────────────────────────────────────────────
   const [timelineTop, setTimelineTop] = useState(0);
@@ -1510,7 +1545,7 @@ export default function JourneyDetailScreen() {
         <EntryCard
           icon="receipt-outline"
           title={t('nav.expenses')}
-          sub={expensesSummary(expenses, docs.travellers.find((tv) => !!user?.uid && tv.uid === user.uid)?.sync_id ?? null, docs.travellers.length, t)}
+          sub={expensesSummary(expenses, myTravellerId(docs.travellers, docs.uid, docs.owner), docs.travellers.length, t)}
           count={expenses.length}
           onPress={openExpenses}
         />
@@ -1525,7 +1560,7 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </View>
-  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses, user?.uid]);
+  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses]);
 
   const chainedSuggestions = useMemo(() => suggestions.map((s) => chainedSuggestion(s, legs)), [suggestions, legs]);
 
@@ -1563,7 +1598,13 @@ export default function JourneyDetailScreen() {
   // A made-up or deleted trip id showed an empty trip with "Add your first
   // stop", which added stops to a trip that does not exist.
   if (!loading && (!journey || journey.deleted)) {
-    return <MissingRoute title={t('trip.title')} message={t('documents.tripGone')} />;
+    return (
+      <>
+        <MissingRoute title={t('trip.title')} message={t('documents.tripGone')} />
+        {/* The bar with the back button belongs to a trip; here it is the native one. */}
+        <Stack.Screen options={{ headerShown: true }} />
+      </>
+    );
   }
 
   return (
@@ -1596,7 +1637,9 @@ export default function JourneyDetailScreen() {
             scrollIndicatorInsets={{ top: insets.top, bottom: IOS_TAB_BAR }}
             activationDistance={15}
             onContentSizeChange={(_, h) => setContentSize(h)}
+            onScrollOffsetChange={onScrollOffset}
           />
+          <BarFade scrollY={scrollY} from={route.length > 0 ? MAP_HEIGHT - headerHeight - 60 : 0} height={headerHeight + 16} />
         </GestureHandlerRootView>
       )}
       {/* Behind the open chip: a touch anywhere else folds it back. */}
@@ -1611,6 +1654,7 @@ export default function JourneyDetailScreen() {
       <View style={[styles.morphSlot, { top: insets.top }]} pointerEvents="box-none">
         <TripMorphChip
           journeyId={journeyId}
+          journey={journey}
           title={journey?.title ?? ''}
           legs={legs}
           // With the travellers too: their faces came a moment later and

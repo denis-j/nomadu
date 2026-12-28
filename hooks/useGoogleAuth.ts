@@ -47,7 +47,8 @@ export function useGoogleAuth() {
     if (response.type === 'success' && response.params.id_token) {
       resolveRef.current?.(response.params.id_token);
     } else if (response.type === 'dismiss' || response.type === 'cancel') {
-      rejectRef.current?.(new Error('Google Sign-In was cancelled.'));
+      // The code Apple's sign-in uses for the same.
+      rejectRef.current?.(Object.assign(new Error('Google Sign-In was cancelled.'), { code: 'ERR_REQUEST_CANCELED' }));
     } else {
       rejectRef.current?.(new Error('Google Sign-In failed.'));
     }
@@ -58,7 +59,7 @@ export function useGoogleAuth() {
     return new Promise<string>((resolve, reject) => {
       resolveRef.current = resolve;
       rejectRef.current = reject;
-      promptAsync();
+      promptAsync().catch(reject);
     });
   };
 

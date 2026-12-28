@@ -15,6 +15,7 @@ import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { deleteActivity, getActivity, moveActivity, setActivityStatus, type LocalActivity } from '../../../lib/activities';
 import { type ActivityStatus } from '../../../lib/activityModel';
+import { formatAmount } from '../../../lib/expenseModel';
 import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/database';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -139,7 +140,7 @@ export default function ActivitySheet() {
           />
           <StatTile label={t('activities.kind')} value={t(`activityCat.${a.category}`)} icon={categoryIcon(a.category)} />
           {a.price !== null && a.currency ? (
-            <StatTile label={t('activities.price')} value={a.price === 0 ? t('activities.free') : String(a.price)} unit={a.price === 0 ? undefined : a.currency} />
+            <StatTile label={t('activities.price')} value={a.price === 0 ? t('activities.free') : formatAmount(a.price)} unit={a.price === 0 ? undefined : a.currency} />
           ) : (
             <StatTile label={t('activities.stop')} value={stop?.city ?? t('activities.notPlaced')} />
           )}

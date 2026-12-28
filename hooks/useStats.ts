@@ -46,7 +46,7 @@ export function useStats(year: YearFilter = null) {
   const homeKnown = homeLoaded || !user;
   const homeCode = home?.code ?? null;
 
-  useEffect(() => {
+  const readHome = useCallback(() => {
     if (!user) return;
     getCitizenship(user.uid)
       .then((c) =>
@@ -60,6 +60,10 @@ export function useStats(year: YearFilter = null) {
       .catch((error) => console.error('Failed to load citizenship:', error))
       .finally(() => setHomeLoaded(true));
   }, [user]);
+
+  useEffect(() => {
+    readHome();
+  }, [readHome]);
 
   const refresh = useCallback(async () => {
     // Numbers without the home country would be shown and then jump.
@@ -81,13 +85,19 @@ export function useStats(year: YearFilter = null) {
     refresh();
   }, [refresh]);
 
-  // Also refresh whenever the screen regains focus (existing behaviour)
-  useCloudRefresh(refresh);
+  // Also refresh whenever the screen regains focus (existing behaviour). The
+  // home country too: it may have been changed in the settings or on another
+  // phone, and a new one computes the numbers again (effect above).
+  useCloudRefresh(() => {
+    readHome();
+    refresh();
+  });
 
   useFocusEffect(
     useCallback(() => {
+      readHome();
       refresh();
-    }, [refresh])
+    }, [readHome, refresh])
   );
 
   return { stats, home, loading: !ready, refresh };

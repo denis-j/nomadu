@@ -12,6 +12,7 @@ import { TOKEN_ENV_NAME, agentSetupText } from '../../../lib/agentSetup';
 import { functions } from '../../../lib/firebase';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormField } from '../../../components/FormField';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { errorText } from '../../../lib/i18n/errorText';
@@ -33,6 +34,7 @@ export default function ConnectAgentSheet() {
   const [editTimeline, setEditTimeline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState<{ token: string; label: string; editTimeline: boolean } | null>(null);
+  useDiscardGuard(!ready && (!!label.trim() || editTimeline), { saving: busy });
 
   const canConnect = label.trim().length > 0 && !busy;
 

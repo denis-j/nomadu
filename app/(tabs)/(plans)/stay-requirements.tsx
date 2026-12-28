@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { StyleSheet, Text, View } from 'react-native';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import { FormScrollView } from '../../../components/FormScrollView';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount } from '../../../components/accommodationForm';
 import { GlassPill } from '../../../components/GlassPill';
 import { MissingRoute } from '../../../components/MissingRoute';
@@ -10,10 +11,11 @@ import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
 import { useAccommodation } from '../../../hooks/useAccommodations';
 import { startAccommodation, updateAccommodation, type LocalAccommodation } from '../../../lib/accommodations';
-import { ACCOMMODATION_TYPES, EMPTY_REQUIREMENTS, KNOWN_AMENITIES, type AccommodationType } from '../../../lib/accommodationModel';
+import { ACCOMMODATION_TYPES, EMPTY_REQUIREMENTS, KNOWN_AMENITIES, normalizeRequirements, type AccommodationType } from '../../../lib/accommodationModel';
 import { currencyForCountry } from '../../../lib/currencies';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { errorText } from '../../../lib/i18n/errorText';
 
@@ -39,12 +41,12 @@ export default function StayRequirementsSheet() {
 
   if (!complete) return <MissingRoute title={t('nav.lookingFor')} message={t('plans.stayGone')} />;
   if (!loaded) return <Stack.Screen options={{ title: t('nav.lookingFor') }} />;
-  return <Form key={plan?.updated_at ?? 'new'} plan={plan} params={params} />;
+  // Not keyed by the plan's version: a sync arriving while typing emptied the form.
+  return <Form key={params.stopSyncId} plan={plan} params={params} />;
 }
 
 function Form({ plan, params }: { plan: LocalAccommodation | null; params: Params }) {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const req = plan?.requirements ?? EMPTY_REQUIREMENTS;
   const suggested = req.currency ?? currencyForCountry(params.countryCode) ?? 'EUR';
 
@@ -55,6 +57,7 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
   const [amenities, setAmenities] = useState<string[]>(req.amenities);
   const [notes, setNotes] = useState(req.notes ?? '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([type, budget, budget && currency, areas, [...amenities].sort(), notes]), { saving });
 
   const toggleAmenity = (key: string) => {
     Haptics.selectionAsync();
@@ -65,20 +68,23 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
     if (saving) return;
     setSaving(true);
     try {
-      if (!plan) await startAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, start_date: params.start, end_date: params.end });
       // Only what this form asks; what an agent filed beyond it stays.
-      await updateAccommodation(params.stopSyncId, {
-        requirements: {
-          type,
-          budget_per_night: parseAmount(budget),
-          currency: currency.trim() || null,
-          areas,
-          amenities,
-          notes: notes.trim() || null,
-        },
-      });
+      const requirements = {
+        type,
+        budget_per_night: parseAmount(budget, currency.trim()),
+        currency: currency.trim() || null,
+        areas,
+        amenities,
+        notes: notes.trim() || null,
+      };
+      if (!plan) {
+        // Refused here, before there is a plan (as in stay-option-edit).
+        normalizeRequirements(requirements);
+        await startAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, start_date: params.start, end_date: params.end });
+      }
+      await updateAccommodation(params.stopSyncId, { requirements });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(t('plans.saved'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
@@ -94,7 +100,7 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
           headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={saving} />,
         }}
       />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={visaFormStyles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('plans.kindOfPlace')}</SectionLabel>
         <View style={styles.pillRow}>
           <GlassPill active={type === null} onPress={() => { Haptics.selectionAsync(); setType(null); }}>
@@ -119,7 +125,7 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
             const on = amenities.includes(a.key);
             return (
               <GlassPill key={a.key} active={on} onPress={() => toggleAmenity(a.key)}>
-                <Text style={[styles.pillLabel, on && styles.pillLabelActive]}>{a.label}</Text>
+                <Text style={[styles.pillLabel, on && styles.pillLabelActive]}>{t(`amenities.${a.key}`)}</Text>
               </GlassPill>
             );
           })}
@@ -128,7 +134,7 @@ function Form({ plan, params }: { plan: LocalAccommodation | null; params: Param
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.whatMattersPlaceholder')} last />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

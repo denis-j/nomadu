@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router/stack';
 import { sheetBackground, headerTransparent } from '../../../../constants/colors';
+import { StepsGuard } from '../../../../hooks/useDiscardGuard';
 
 /**
  * Adding a visa asks three questions, one screen each: which country, which
@@ -11,13 +12,15 @@ import { sheetBackground, headerTransparent } from '../../../../constants/colors
  */
 export default function AddVisaStack() {
   return (
-    <Stack
-      screenOptions={{
-        headerBackButtonDisplayMode: 'minimal',
-        headerShadowVisible: false,
-        headerTransparent,
-        contentStyle: { backgroundColor: sheetBackground },
-      }}
-    />
+    <StepsGuard>
+      <Stack
+        screenOptions={{
+          headerBackButtonDisplayMode: 'minimal',
+          headerShadowVisible: false,
+          headerTransparent,
+          contentStyle: { backgroundColor: sheetBackground },
+        }}
+      />
+    </StepsGuard>
   );
 }

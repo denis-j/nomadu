@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
+import { useTranslation } from '../contexts/LanguageContext';
 import { Colors } from '../constants/colors';
 import { Typography, FontSize } from '../constants/typography';
 
@@ -25,25 +26,27 @@ export function DetailSeparator() {
   return <View style={styles.separator} />;
 }
 
-export function DetailRow({ icon, label, value, right }: { icon: keyof typeof Ionicons.glyphMap; label: string; value?: string; right?: React.ReactNode }) {
+/** `color` is for a value that warns, a visa that is missing. */
+export function DetailRow({ icon, label, value, color, right }: { icon: keyof typeof Ionicons.glyphMap; label: string; value?: string; color?: string; right?: React.ReactNode }) {
   return (
     <View style={styles.detailRow}>
       <View style={styles.detailLeft}>
         <Ionicons name={icon} size={18} color={Colors.textTertiary} />
         <Text style={styles.detailLabel}>{label}</Text>
       </View>
-      {right ?? <Text selectable style={styles.detailValue}>{value}</Text>}
+      {right ?? <Text selectable style={[styles.detailValue, !!color && { color }]}>{value}</Text>}
     </View>
   );
 }
 
 /** A paragraph inside the card: the label row, the text underneath, so a long note is not squeezed to the right. */
-export function DetailNotes({ icon = 'create-outline', label = 'Notes', text }: { icon?: keyof typeof Ionicons.glyphMap; label?: string; text: string }) {
+export function DetailNotes({ icon = 'create-outline', label, text }: { icon?: keyof typeof Ionicons.glyphMap; label?: string; text: string }) {
+  const { t } = useTranslation();
   return (
     <View style={styles.notesRow}>
       <View style={styles.detailLeft}>
         <Ionicons name={icon} size={18} color={Colors.textTertiary} />
-        <Text style={styles.detailLabel}>{label}</Text>
+        <Text style={styles.detailLabel}>{label ?? t('plans.notes')}</Text>
       </View>
       <Text selectable style={styles.notesText}>{text}</Text>
     </View>

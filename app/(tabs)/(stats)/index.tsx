@@ -21,6 +21,8 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { BADGE_LIBRARY } from '../../../lib/badges';
 import { CountryBadge3DPreview } from '../../../components/CountryBadge3D';
 import { visaGroup } from '../../../lib/visaCalculations';
+import { hasNoExpiry } from '../../../lib/userVisas';
+import { formatDay } from '../../../lib/days';
 import { Flag } from '../../../components/Flag';
 import { YearPicker } from '../../../components/YearPicker';
 import type { YearFilter } from '../../../lib/yearFilter';
@@ -78,8 +80,11 @@ export default function StatsScreen() {
   // that ended weeks ago as the one being tracked. "Visa needed" entries
   // have no allowance to count down and stay on the Visa tab.
   const activeVisas = visaStatuses.filter((v) => visaGroup(v) === 'active');
-  const countedVisas = activeVisas.filter((v) => v.status !== 'visa_needed');
-  const mostCritical = countedVisas[0] ?? null;
+  const mostCritical = activeVisas.find((v) => v.status !== 'visa_needed' && v.daysAllowed > 0) ?? null;
+  // A residence permit without a day limit has nothing to count down either:
+  // it read "0 of 0 left" in red. On its own it shows until when it is valid.
+  const unlimitedVisa = activeVisas.find((v) => v.isUserVisa && v.daysAllowed === 0);
+  const shownVisa = mostCritical ?? unlimitedVisa ?? null;
   const mostCriticalTax = taxStatuses.length > 0 ? taxStatuses[0] : null;
 
   // Re-trigger bubble animations whenever the Stats tab gains focus
@@ -138,15 +143,16 @@ export default function StatsScreen() {
       <View style={styles.countriesSection}>
         <Text style={styles.sectionTitle}>{t('stats.activeTracking')}</Text>
         <View style={styles.trackerRow}>
-          {mostCritical ? (
+          {shownVisa ? (
             <TrackerCard
               accentColor={Colors.cloudyBlue}
               title={t('stats.visa')}
               count={activeVisas.length}
-              code={mostCritical.destinationCode}
-              country={countryName(mostCritical.destination)}
-              daysLeft={mostCritical.daysRemaining}
-              total={mostCritical.daysAllowed}
+              code={shownVisa.destinationCode}
+              country={countryName(shownVisa.destination)}
+              daysLeft={shownVisa.daysRemaining}
+              total={shownVisa.daysAllowed}
+              validUntil={shownVisa.validUntil}
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 router.push('/(tabs)/(stats)/visa');
@@ -528,6 +534,7 @@ function TrackerCard({
   country,
   daysLeft,
   total,
+  validUntil,
   onPress,
 }: {
   accentColor: string;
@@ -536,7 +543,9 @@ function TrackerCard({
   code: string;
   country: string;
   daysLeft: number;
+  /** 0 for a visa without a day limit: then only `validUntil` is shown. */
   total: number;
+  validUntil?: string;
   onPress: () => void;
 }) {
   const { t } = useTranslation();
@@ -571,23 +580,32 @@ function TrackerCard({
           </View>
         </View>
 
-        <View style={trackerStyles.dataBlock}>
-          <View style={trackerStyles.valueRow}>
-            <Text style={[trackerStyles.value, isUrgent && { color: Colors.error }]}>
-              {daysLeft}
+        {total === 0 ? (
+          <View style={trackerStyles.dataBlock}>
+            <Text style={trackerStyles.value}>{t('visa.statusOk')}</Text>
+            <Text style={trackerStyles.unit}>
+              {validUntil && !hasNoExpiry(validUntil) ? t('visa.validUntil', { date: formatDay(validUntil) }) : t('visaForm.noExpiryDate')}
             </Text>
-            {/* Days left, so say so: "109 / 183 days" read as 109 used. */}
-            <Text style={trackerStyles.unit}>{t('stats.ofLeft', { total })}</Text>
           </View>
-          <View style={trackerStyles.progressTrack}>
-            <View
-              style={[
-                trackerStyles.progressFill,
-                { width: `${pct}%`, backgroundColor: isUrgent ? Colors.error : accentColor },
-              ]}
-            />
+        ) : (
+          <View style={trackerStyles.dataBlock}>
+            <View style={trackerStyles.valueRow}>
+              <Text style={[trackerStyles.value, isUrgent && { color: Colors.error }]}>
+                {daysLeft}
+              </Text>
+              {/* Days left, so say so: "109 / 183 days" read as 109 used. */}
+              <Text style={trackerStyles.unit}>{t('stats.ofLeft', { total })}</Text>
+            </View>
+            <View style={trackerStyles.progressTrack}>
+              <View
+                style={[
+                  trackerStyles.progressFill,
+                  { width: `${pct}%`, backgroundColor: isUrgent ? Colors.error : accentColor },
+                ]}
+              />
+            </View>
           </View>
-        </View>
+        )}
 
         <View style={trackerStyles.cornerChevron}>
           <Ionicons name="chevron-forward" size={13} color={Colors.textTertiary} />
@@ -1001,7 +1019,7 @@ const topStyles = StyleSheet.create({
 // ─── Badges section ─────────────────────────────────────────────────────────
 
 function BadgesSection({ visitedCodes }: { visitedCodes: Set<string> }) {
-  const { t } = useTranslation();
+  const { t, countryName } = useTranslation();
   const earned = BADGE_LIBRARY.filter((b) => visitedCodes.has(b.code));
   return (
     <View style={badgeStyles.section}>
@@ -1067,7 +1085,7 @@ function BadgesSection({ visitedCodes }: { visitedCodes: Set<string> }) {
                   ]}
                   numberOfLines={1}
                 >
-                  {b.name}
+                  {countryName(b.name)}
                 </Text>
               </Glass>
             </Pressable>

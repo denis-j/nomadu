@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Linking, Platform, ScrollView, StyleSheet, Switch, Text, View , Pressable } from 'react-native';
 import { showToast } from '../../../lib/toast';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
@@ -12,6 +12,7 @@ import { useAuth } from '../../../hooks/useAuth';
 import { useLocation } from '../../../hooks/useLocation';
 import { useSubscription } from '../../../hooks/useSubscription';
 import { usePassport } from '../../../hooks/usePassport';
+import { useCloudRefresh } from '../../../hooks/useCloudRefresh';
 import { useNotificationPermission } from '../../../hooks/useNotificationPermission';
 import { deleteAccount } from '../../../lib/auth';
 import { clearAllTravelData, startRealtimeSync } from '../../../lib/sync';
@@ -47,13 +48,16 @@ export default function SettingsScreen() {
   const [fixedResidence, setFixedResidence] = useState(true);
   const [isClearing, setIsClearing] = useState(false);
 
-  useEffect(() => {
+  const readResidence = useCallback(() => {
     if (user) {
       getHasFixedResidence(user.uid).then((val) => {
         if (val !== null) setFixedResidence(val);
       });
     }
   }, [user]);
+  useEffect(readResidence, [readResidence]);
+  // Changed on another phone of this account.
+  useCloudRefresh(readResidence);
 
   const needsAlwaysPermission = permissions.foreground && !permissions.isAlways;
   const needsAnyPermission = !permissions.foreground;
@@ -437,13 +441,14 @@ export default function SettingsScreen() {
                     setIsClearing(true);
                     try {
                       await clearAllTravelData(user?.uid ?? null);
-                      if (user) startRealtimeSync(user.uid);
                       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                       showToast(t('settings.travelDataCleared'));
                     } catch (error: any) {
                       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
                       showToast(t('settings.failedToClear', { error: errorText(error, t('settings.tryAgain')) }), 'error');
                     } finally {
+                      // Also when it was refused: clearing turned the listeners off.
+                      if (user) startRealtimeSync(user.uid);
                       setIsClearing(false);
                     }
                   },

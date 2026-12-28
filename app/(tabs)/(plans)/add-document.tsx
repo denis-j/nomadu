@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from 'expo-haptics';
+import { FormScrollView } from '../../../components/FormScrollView';
 import { Card, ChoiceRow, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
@@ -22,6 +23,7 @@ import { DOCUMENT_KINDS, DocumentKind, importDocumentFile, isImageMime, kindMeta
 import { showToast } from '../../../lib/toast';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { useJourneyExists } from '../../../hooks/useJourneyExists';
 import { track } from '../../../lib/analytics';
 import { FormField } from '../../../components/FormField';
@@ -52,7 +54,6 @@ export default function AddDocumentScreen() {
 
 function AddDocumentScreenContent() {
   const { t } = useTranslation();
-  const nav = useNavigation();
   // The wallet passes what it already knows: the slot that was tapped and
   // whose tab was open. Both are just defaults, still changeable here.
   const params = useLocalSearchParams<{ journeyId: string; kind?: string; travellerId?: string }>();
@@ -68,6 +69,8 @@ function AddDocumentScreenContent() {
   const [kind, setKind] = useState<DocumentKind>(presetKind);
   const [travellerId, setTravellerId] = useState<number | null>(presetTraveller);
   const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const close = useDiscardGuard(useChanged([picked?.uri, title, kind, travellerId], loaded), { saving });
 
   useEffect(() => {
     Promise.all([ensureSelfTraveller(journeyId, user?.uid ?? null), getJourneyWithLegs(journeyId)]).then(([t, j]) => {
@@ -77,6 +80,7 @@ function AddDocumentScreenContent() {
       // our account on a friend's.
       const mine = j?.shared_owner_uid ? t.find((x) => x.uid === user?.uid) : t[0];
       if (presetTraveller === null || !t.some((x) => x.id === presetTraveller)) setTravellerId(mine?.id ?? null);
+      setLoaded(true);
     });
   }, [journeyId, presetTraveller, user?.uid]);
 
@@ -161,7 +165,7 @@ function AddDocumentScreenContent() {
       });
       track({ name: 'document_added', props: { kind } });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(t('addDoc.added'));
     } catch (err) {
       console.error('Failed to add document:', err);
@@ -174,11 +178,7 @@ function AddDocumentScreenContent() {
   return (
     <>
       <Stack.Screen options={{ title: t('nav.addDocument'), headerRight: () => <HeaderAction onPress={save} label={t('nav.addDocument')} dim={!!missing} busy={saving} /> }} />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={visaFormStyles.content}
-        keyboardShouldPersistTaps="handled"
-      >
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('addDoc.file')}</SectionLabel>
         {picked ? (
           <Card>
@@ -263,7 +263,7 @@ function AddDocumentScreenContent() {
         </Card>
 
         {missing && <Text style={styles.missing}>{missing}</Text>}
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

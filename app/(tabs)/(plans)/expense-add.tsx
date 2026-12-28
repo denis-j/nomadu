@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { FormScrollView } from '../../../components/FormScrollView';
+import { Calendar, type DateData } from '../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount } from '../../../components/accommodationForm';
 import { GlassPill } from '../../../components/GlassPill';
@@ -23,6 +24,8 @@ import {
   equalShares,
   formatAmount,
   guessCategory,
+  isEqualSplit,
+  keptShares,
   stopIdForDate,
   type ExpenseCategory,
 } from '../../../lib/expenseModel';
@@ -30,6 +33,7 @@ import { consumePendingReceipt, fileReceipt, receiptImageUri, removeReceipt, typ
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { travellerName } from '../../../lib/i18n/translate';
 import { errorText } from '../../../lib/i18n/errorText';
@@ -121,7 +125,6 @@ function Form({
   people: ReturnType<typeof useTravellerPeople>;
 }) {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const { travellers, documents, uid, owner, meId, travellerIds, nameOf } = people;
   const today = toYmd(new Date());
   const stops = useMemo(() => legs.map((l) => ({ id: l.sync_id, start_date: l.start_date, end_date: l.end_date })), [legs]);
@@ -142,6 +145,12 @@ function Form({
   const [dropReceipt, setDropReceipt] = useState(false);
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The currency only counts with an amount, the kind once it no longer follows the title.
+  // A receipt or words from the page count from the start: they are nowhere else any more.
+  const close = useDiscardGuard(
+    useChanged([amount, amount && currency, title, paidBy, [...among].sort(), date, kindTouched && category, notes, dropReceipt]) || !!picked || !!startTitle,
+    { saving },
+  );
 
   const existingReceipt = existing?.receipt_document_id ? documents.find((d) => d.sync_id === existing.receipt_document_id) ?? null : null;
   const receiptUri = picked?.uri ?? (dropReceipt ? null : receiptImageUri(existingReceipt));
@@ -179,10 +188,21 @@ function Form({
     if (!kindTouched) setCategory(guessCategory(title));
   }, [title, kindTouched]);
 
-  const parsedAmount = parseAmount(amount);
-  const amountOk = typeof parsedAmount === 'number' && parsedAmount > 0;
   const effectiveCurrency = currency || (amount.trim() ? suggested : '');
-  const each = amountOk && among.size > 0 ? equalShares(parsedAmount, [...among])[0].amount : null;
+  const parsedAmount = parseAmount(amount, effectiveCurrency);
+  const amountOk = typeof parsedAmount === 'number' && parsedAmount > 0;
+  // Who had left the trip still has their part of an old expense, and a row to take them out by.
+  const former = (existing?.shares ?? []).map((s) => s.traveller_id).filter((id) => !travellerIds.includes(id));
+  const sameSplit = !!existing && existing.shares.length === among.size && existing.shares.every((s) => among.has(s.traveller_id));
+  // The form has no amounts per person, so an unequal split (from the agent) stays as it is until someone is added or taken out.
+  const shares = !amountOk ? [] : sameSplit
+    ? keptShares(existing, parsedAmount, effectiveCurrency)
+    : equalShares(parsedAmount, [...travellerIds, ...former].filter((id) => among.has(id)), effectiveCurrency);
+  const splitHint = shares.length === 0
+    ? t('expenses.equalParts')
+    : isEqualSplit(shares, effectiveCurrency)
+      ? t('expenses.eachShare', { amount: formatAmount(shares[0].amount), currency: effectiveCurrency })
+      : `${shares.map((s) => `${nameOf(s.traveller_id)} ${formatAmount(s.amount)}`).join(' · ')} ${effectiveCurrency}`;
 
   const toggle = (id: string) => {
     Haptics.selectionAsync();
@@ -211,7 +231,6 @@ function Form({
     setSaving(true);
     try {
       const name = title.trim() || t(`expenseCat.${category}`);
-      const order = travellerIds.filter((id) => among.has(id));
       let receiptId = existing?.receipt_document_id ?? null;
       if (picked) {
         const doc = await fileReceipt(journeyId, name, picked, uid);
@@ -224,7 +243,7 @@ function Form({
         amount: parsedAmount,
         currency: effectiveCurrency,
         paid_by: paidBy,
-        shares: amountOk ? equalShares(parsedAmount, order) : [],
+        shares,
         date,
         category,
         notes: notes.trim() || null,
@@ -240,7 +259,7 @@ function Form({
         track({ name: 'expense_added', props: { source: picked ? 'receipt' : 'form' } });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(t('plans.saved'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
@@ -259,7 +278,7 @@ function Form({
           headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={saving || !amountOk} />,
         }}
       />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={visaFormStyles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <SectionLabel>{t('expenses.howMuch')}</SectionLabel>
         <Card>
           <MoneyRow label={t('expenses.amount')} amount={amount} currency={currency} suggested={suggested} onCommit={(a, c) => { setAmount(a); setCurrency(c); }} live />
@@ -284,10 +303,13 @@ function Form({
             <SectionLabel>{t('expenses.splitAmong')}</SectionLabel>
             <Card>
               {listed.map((t, i) => (
-                <ChoiceRow key={t.sync_id} title={label(t)} selected={among.has(t.sync_id!)} onPress={() => toggle(t.sync_id!)} last={i === listed.length - 1} />
+                <ChoiceRow key={t.sync_id} title={label(t)} selected={among.has(t.sync_id!)} onPress={() => toggle(t.sync_id!)} last={i === listed.length - 1 && former.length === 0} />
+              ))}
+              {former.map((id, i) => (
+                <ChoiceRow key={id} title={nameOf(id)} selected={among.has(id)} onPress={() => toggle(id)} last={i === former.length - 1} />
               ))}
             </Card>
-            <Hint>{among.size === 0 ? (paidBy === meId ? t('expenses.notSplitYours') : t('expenses.notSplitName', { name: nameOf(paidBy) })) : each !== null ? t('expenses.eachShare', { amount: formatAmount(each), currency: effectiveCurrency }) : t('expenses.equalParts')}</Hint>
+            <Hint>{among.size === 0 ? (paidBy === meId ? t('expenses.notSplitYours') : t('expenses.notSplitName', { name: nameOf(paidBy) })) : splitHint}</Hint>
           </>
         )}
 
@@ -357,7 +379,7 @@ function Form({
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('expenses.notesPlaceholder')} last />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

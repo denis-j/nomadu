@@ -58,6 +58,8 @@ export interface DestinationPolicy {
     citizens: readonly string[];
     rule: VisaRule | null;
   }[];
+  /** A passport that gets fewer days than the rolling `default` gets them per stay. */
+  fewerDaysPerStay?: boolean;
 }
 
 export interface ApplicableRule {
@@ -103,8 +105,11 @@ function withVerified(rule: VisaRule | null): VisaRule | null {
  *      before travelling. If it does, that is the answer.
  *   3. If both agree that entry needs no visa in advance, the curated rule
  *      describes the allowance, since it knows rolling windows the dataset
- *      cannot express. A per-stay rule that grants more days than the
- *      dataset states for this passport gives way to the dataset's number.
+ *      cannot express. Where the dataset states fewer days for this
+ *      passport, its number wins: a per-stay rule gives way to it, a rolling
+ *      one keeps its window with the smaller allowance, unless the policy
+ *      says that the fewer days are per stay (`fewerDaysPerStay`: an
+ *      Irish passport gets 30 days in the UAE, counted per entry).
  *   4. If the curated default says "visa required" but the dataset lists
  *      this passport as visa-free, the dataset is the more specific source.
  */
@@ -128,12 +133,15 @@ export function resolvePolicy(
   // The dataset writes a year as 360: a gap that small is rounding, not a
   // shorter allowance for this passport.
   const statedDays = datasetStatedDays(citizenshipCode, datasetCode);
-  if (
-    curated.windowDays === 0 &&
-    statedDays !== null &&
-    statedDays < curated.allowedDays - ROUNDING_TOLERANCE_DAYS
-  ) {
-    return dataset;
+  if (statedDays !== null && statedDays < curated.allowedDays - ROUNDING_TOLERANCE_DAYS) {
+    if (curated.windowDays === 0 || policy.fewerDaysPerStay) return dataset;
+    return withVerified({
+      ...curated,
+      allowedDays: statedDays,
+      label: curated.windowDays === 365
+        ? `${statedDays} days per year`
+        : `${statedDays}/${curated.windowDays} rolling window`,
+    });
   }
   return withVerified(curated);
 }

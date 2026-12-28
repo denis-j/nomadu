@@ -17,9 +17,19 @@ import { useAuth } from '../../../hooks/useAuth';
 import { getCitizenship } from '../../../lib/onboarding';
 import { useTranslation } from '../../../contexts/LanguageContext';
 
+type TFunc = (key: string, params?: Record<string, string | number>) => string;
+
 const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
+
+/** What the rule means for this passport, built from its numbers: its own label is English. */
+function visaNote(rule: VisaRule, t: TFunc): string {
+  if (rule.ruleType === 'visa_required') return t('guide.noteRequired');
+  if (rule.ruleType === 'rolling_window') return t('guide.noteWindow', { n: rule.allowedDays, window: rule.windowDays });
+  if (rule.ruleType === 'visa_on_arrival') return rule.allowedDays > 0 ? t('guide.noteOnArrivalDays', { n: rule.allowedDays }) : t('guide.noteOnArrival');
+  return rule.allowedDays > 0 ? t('guide.noteFreeDays', { n: rule.allowedDays }) : t('guide.noteFree');
+}
 
 /**
  * One destination, before the trip exists: what the country is like to
@@ -70,7 +80,7 @@ export default function GuideScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ title: guide.country, headerBackButtonDisplayMode: 'minimal' }} />
+      <Stack.Screen options={{ title: countryName(guide.country), headerBackButtonDisplayMode: 'minimal' }} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
         {/* Hero: the place, and what it is known for */}
         <ImageBackground source={{ uri: guide.image }} style={styles.hero} imageStyle={styles.heroImage}>
@@ -82,7 +92,7 @@ export default function GuideScreen() {
           <View style={styles.heroText}>
             <Flag code={guide.countryCode} size={28} />
             <Text style={styles.heroCountry}>{countryName(guide.country)}</Text>
-            <Text style={styles.heroTagline}>{guide.tagline}</Text>
+            <Text style={styles.heroTagline}>{t(guide.tagline)}</Text>
           </View>
         </ImageBackground>
 
@@ -92,7 +102,7 @@ export default function GuideScreen() {
           <StatTile label={t('guide.stops')} value={`${guide.legs.length}`} />
           <StatTile label={t('guide.visa')} value={visaValue.value} unit={visaValue.unit} />
         </StatRow>
-        {visa ? <Text style={styles.visaNote}>{t('guide.onPassport', { label: visa.label })}</Text> : null}
+        {visa ? <Text style={styles.visaNote}>{visaNote(visa, t)}</Text> : null}
 
         <Section title={t('guide.goodToKnow')}>
           <Glass {...glassProps} style={[styles.card, !hasGlass && styles.cardFallback]}>
@@ -101,7 +111,7 @@ export default function GuideScreen() {
                 {i > 0 && <View style={styles.separator} />}
                 <View style={styles.tipRow}>
                   <Ionicons name="ellipse" size={5} color={Colors.textTertiary} style={styles.bullet} />
-                  <Text style={styles.tipText}>{tip}</Text>
+                  <Text style={styles.tipText}>{t(tip)}</Text>
                 </View>
               </View>
             ))}

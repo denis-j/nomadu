@@ -6,17 +6,18 @@ import {
   View,
 } from 'react-native';
 import { systemColor } from '../../../constants/colors';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { Stack, useLocalSearchParams } from 'expo-router';
+import { Calendar, type DateData } from '../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { StopSummary } from '../../../components/StopSummary';
 import { TransportPicker } from '../../../components/TransportPicker';
-import { updateJourneyLeg, parseDate, type TransportType } from '../../../lib/database';
+import { getJourneyWithLegs, updateJourneyLeg, parseDate, type TransportType } from '../../../lib/database';
 import { cityCoords } from '../../../lib/geocoding';
 import { getCountryCode } from '../../../utils/geography';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormCard, FormField } from '../../../components/FormField';
 import { Typography, FontSize } from '../../../constants/typography';
 import { HeaderAction } from '../../../components/HeaderAction';
@@ -42,7 +43,6 @@ const RANGE_BG = 'rgba(0,0,0,0.08)';
 
 export default function EditStopScreen() {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const params = useLocalSearchParams<Params>();
   const complete = !!params.start && !!params.end && !!params.legId;
 
@@ -56,6 +56,7 @@ export default function EditStopScreen() {
   const [transport, setTransport] = useState<TransportType>((params.transport as TransportType) || 'flight');
   const [notes, setNotes] = useState(params.notes || '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([fmtDate(startDate), fmtDate(endDate), transport, notes]), { saving });
 
 
   // ─── Calendar ───────────────────────────────────────────────────────────────
@@ -122,7 +123,12 @@ export default function EditStopScreen() {
     setSaving(true);
     try {
       const code = getCountryCode(params.country);
-      const coords = await cityCoords(params.city, params.country, code);
+      // The place cannot be changed here, so it keeps its spot on the map:
+      // looked up again, a village moved or, offline, lost its pin.
+      const leg = (await getJourneyWithLegs(Number(params.journeyId)))?.legs.find((l) => l.id === Number(params.legId));
+      const coords = leg?.latitude != null && leg.longitude != null
+        ? { latitude: leg.latitude, longitude: leg.longitude }
+        : await cityCoords(params.city, params.country, code);
       await updateJourneyLeg(
         Number(params.legId),
         params.city,
@@ -136,13 +142,13 @@ export default function EditStopScreen() {
         coords?.longitude,
       );
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.goBack();
+      close();
       showToast(t('plans.stopUpdated'));
     } catch (err) {
       console.error('Failed to update leg:', err);
       setSaving(false);
     }
-  }, [params, startDate, endDate, transport, notes, nav]);
+  }, [params, startDate, endDate, transport, notes, close]);
 
   if (!complete) return <MissingRoute title={t('nav.editStop')} message={t('plans.stopGone')} />;
 

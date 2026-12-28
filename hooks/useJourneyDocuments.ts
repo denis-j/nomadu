@@ -9,6 +9,7 @@ import {
   JourneyTraveller,
 } from '../lib/database';
 import { useAuth } from './useAuth';
+import { useCloudRefresh } from './useCloudRefresh';
 import { onDocumentsChanged } from '../lib/sync';
 import { journeyDetail, rememberJourneyDocuments } from '../lib/journeyDetails';
 
@@ -53,6 +54,9 @@ export function useJourneyDocuments(journeyId: number, { ensureSelf = false } = 
       refresh();
     }, [refresh]),
   );
+
+  // A friend who joined, or was renamed, while this is on screen.
+  useCloudRefresh(refresh);
 
   // A friend's document arriving while the wallet is open.
   useEffect(() => onDocumentsChanged(refresh), [refresh]);

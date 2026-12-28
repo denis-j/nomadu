@@ -2,12 +2,13 @@ import { AppState, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getCurrentTrip, insertTrip, updateTripEndDate } from './database';
+import { BOOKED_KEY, getCurrentTrip, getMeta, insertTrip, setMeta, updateTripEndDate } from './database';
 import { reverseGeocode } from './geocoding';
 import { fireArrivalIfNew } from './notifications';
 import { reportError } from './monitoring';
 import { auth } from './firebase';
-import { decide, MAX_ACCURACY_M, MAX_FOREGROUND_AGE_MS, type Candidate, type Fix } from './tracking';
+import { assumeBooked, decide, MAX_ACCURACY_M, MAX_FOREGROUND_AGE_MS, type Booked, type Candidate, type Fix } from './tracking';
+import { toYmd } from './days';
 import { track } from './analytics';
 
 const BACKGROUND_LOCATION_TASK = 'background-location-task';
@@ -36,6 +37,12 @@ async function saveState(lastFixAt: number, pending: Candidate | null): Promise<
   ]);
 }
 
+async function loadBooked(): Promise<Booked | null> {
+  const raw = await getMeta(BOOKED_KEY);
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
 // ─── Serialised processing ────────────────────────────────────────────────────
 // The background task and the foreground check used to run side by side: both
 // read the current trip, both opened a new one, and the timeline got
@@ -47,6 +54,8 @@ function serialized<T>(work: () => Promise<T>): Promise<T> {
   queue = run.catch(() => undefined);
   return run;
 }
+
+const isToday = (at: number) => toYmd(new Date(at)) === toYmd(new Date());
 
 function toFix(location: Location.LocationObject): Fix {
   return {
@@ -63,26 +72,28 @@ function toFix(location: Location.LocationObject): Fix {
  *
  * `source` controls the "welcome to {city}" notification: only the background
  * task notifies, because the foreground path runs every time the app opens.
+ *
+ * True when the timeline now includes today. Not without a network (no city
+ * for the position), nor while a new place still waits for a second sighting.
  */
-async function processFix(fix: Fix, source: 'background' | 'foreground'): Promise<void> {
+async function processFix(fix: Fix, source: 'background' | 'foreground'): Promise<boolean> {
   // Signed out, nobody's timeline: the trips used to pile up in an ownerless
   // database (wiped at the next sign-in) and announced themselves with a
   // "Welcome to Berlin" over the welcome screen. A background launch reads
   // the session first; a locked keychain means no user here either.
   await auth.authStateReady().catch(() => {});
-  if (!auth.currentUser) return;
+  if (!auth.currentUser) return false;
   return serialized(async () => {
     const { lastFixAt, pending } = await loadState();
 
     // Cheap rejections first, before spending a geocoder call.
-    if (fix.accuracy != null && fix.accuracy > MAX_ACCURACY_M) return;
-    if (lastFixAt != null && fix.timestamp <= lastFixAt) return;
+    if (fix.accuracy != null && fix.accuracy > MAX_ACCURACY_M) return false;
+    if (lastFixAt != null && fix.timestamp <= lastFixAt) return !pending && isToday(lastFixAt);
 
     const geo = await reverseGeocode(fix.latitude, fix.longitude);
-    if (!geo.city || !geo.country || !geo.countryCode) {
-      await saveState(fix.timestamp, pending);
-      return;
-    }
+    // Not remembered as processed: the same position can be booked as soon as
+    // there is a network again.
+    if (!geo.city || !geo.country || !geo.countryCode) return false;
     const place = {
       city: geo.city,
       country: geo.country,
@@ -92,7 +103,9 @@ async function processFix(fix: Fix, source: 'background' | 'foreground'): Promis
     };
 
     const current = await getCurrentTrip();
-    const { decision, pending: nextPending } = decide({ current, place, fix, pending, lastFixAt });
+    const stored = await loadBooked();
+    let booked = stored ?? assumeBooked(current, lastFixAt);
+    const { decision, pending: nextPending } = decide({ current, place, fix, pending, lastFixAt, booked });
 
     const notify = () => {
       if (source !== 'background') return;
@@ -103,27 +116,43 @@ async function processFix(fix: Fix, source: 'background' | 'foreground'): Promis
       fireArrivalIfNew(place.city, place.country, place.countryCode).catch(() => {});
     };
 
+    const open = async (startDate: string): Promise<Booked> => {
+      const tripId = await insertTrip(place.city, place.country, place.countryCode, place.latitude, place.longitude, startDate);
+      // First seen on an earlier day: this fix is already a later last day.
+      const seenOn = toYmd(new Date(fix.timestamp));
+      if (startDate < seenOn) await updateTripEndDate(tripId, seenOn);
+      track({ name: 'trip_added', props: { method: 'tracking' } });
+      notify();
+      return { tripId, endDate: startDate < seenOn ? seenOn : null };
+    };
+
     switch (decision.kind) {
       case 'ignore':
-        return;
+        return false;
       case 'start':
-        await insertTrip(place.city, place.country, place.countryCode, place.latitude, place.longitude, decision.date);
-        track({ name: 'trip_added', props: { method: 'tracking' } });
-        notify();
+        booked = await open(decision.date);
         break;
       case 'extend':
         await updateTripEndDate(decision.tripId, decision.date);
+        // A later last day that was entered stays as it is, and stays entered.
+        if (!current?.end_date || current.end_date < decision.date) {
+          booked = { tripId: decision.tripId, endDate: decision.date };
+        }
+        break;
+      case 'keep':
+        // Stays open, and its days are counted when it is read. A write here
+        // would only make the row look newer than a correction made elsewhere.
         break;
       case 'switch':
         await updateTripEndDate(decision.closeTripId, decision.closeDate);
-        await insertTrip(place.city, place.country, place.countryCode, place.latitude, place.longitude, decision.startDate);
-        track({ name: 'trip_added', props: { method: 'tracking' } });
-        notify();
+        booked = await open(decision.startDate);
         break;
       case 'pending':
         break;
     }
+    if (booked !== stored) await setMeta(BOOKED_KEY, JSON.stringify(booked));
     await saveState(fix.timestamp, nextPending);
+    return !nextPending && isToday(fix.timestamp);
   });
 }
 
@@ -262,14 +291,15 @@ export async function getCurrentLocation(): Promise<Location.LocationObject | nu
 /**
  * Perform an immediate location check and update trips. Call this when the app
  * comes to the foreground so the user always sees fresh data without waiting for
- * the next background wake-up.
+ * the next background wake-up. True when today is booked, see `processFix`.
  */
-export async function foregroundLocationCheck(): Promise<void> {
+export async function foregroundLocationCheck(): Promise<boolean> {
   try {
     const location = await getCurrentLocation();
-    if (!location) return;
-    await processFix(toFix(location), 'foreground');
+    if (!location) return false;
+    return await processFix(toFix(location), 'foreground');
   } catch (err) {
     reportError(err, 'location:foreground-check');
+    return false;
   }
 }

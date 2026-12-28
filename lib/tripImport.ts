@@ -90,6 +90,26 @@ function findDuplicate(existing: Trip[], candidate: { city: string; startDate: s
   return match?.id ?? null;
 }
 
+/** The same stay read twice, whatever end date each screenshot shows. */
+export function isSameStay(a: ImportCandidate, b: ImportCandidate): boolean {
+  return a.city.toLowerCase() === b.city.toLowerCase() && a.countryCode === b.countryCode && a.startDate === b.startDate;
+}
+
+/**
+ * Screenshots of one long list overlap, so the same stay arrives twice. An
+ * exact repeat is dropped; one that ends differently stays for the person to
+ * decide, but not selected.
+ */
+export function withoutRepeats(found: ImportCandidate[], earlier: ImportCandidate[]): ImportCandidate[] {
+  const kept: ImportCandidate[] = [];
+  for (const c of found) {
+    const same = [...earlier, ...kept].filter((e) => isSameStay(e, c));
+    if (same.some((e) => e.endDate === c.endDate)) continue;
+    kept.push(same.length > 0 ? { ...c, selected: false } : c);
+  }
+  return kept;
+}
+
 /**
  * Extracts trips from a single screenshot. Caller decides how to parallelize
  * and how to report per-image progress.
@@ -109,7 +129,6 @@ export async function importFromImage(
       extracted.map(async (e, i): Promise<ImportCandidate> => {
         const code = normalizeCountryCode(e);
         const coords = await cityCoords(e.city, e.country, code).catch(() => null);
-        const dup = findDuplicate(existingTrips, { city: e.city, startDate: e.startDate });
 
         // The model reads whatever the screenshot said, so it may hand back
         // "Holland", "Czechia" or a district name. Trips created here have to
@@ -121,6 +140,11 @@ export async function importFromImage(
           (coords ? nearestCity(coords.latitude, coords.longitude, code)?.name : null) ??
           e.city.trim();
         const country = getCountryName(code) ?? e.country.trim();
+        // The timeline holds the adjusted name, or the one from the screenshot
+        // on entries from before names were adjusted.
+        const dup =
+          findDuplicate(existingTrips, { city, startDate: e.startDate }) ??
+          findDuplicate(existingTrips, { city: e.city, startDate: e.startDate });
 
         return {
           id: `${imageIndex}-${i}-${Date.now()}`,

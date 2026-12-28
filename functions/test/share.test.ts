@@ -1,10 +1,13 @@
 import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
 
-import { Timestamp, __get, __reset, __seed } from './fakeFirestore';
+import express from 'express';
+
+import { Timestamp, __get, __reset, __seed, getFirestore } from './fakeFirestore';
 import { __storageDeleted, __storageReset } from './fakeStorage';
 import { memberTravellerId } from '../../lib/members';
-import { forgetUser, join, leave, mergeLegs, mirrorOf, newCode, refreshMirror, refreshMirrorStay, preview, removeMember, setMemberCanEdit, share, sharePageHtml, spreadProfile, unshare, updateShared, updateSharedStay } from '../src/share';
+import { forgetUser, join, leave, mergeLegs, mirrorOf, newCode, refreshMirror, refreshMirrorStay, preview, removeMember, setMemberCanEdit, share, sharePage, sharePageHtml, spreadProfile, unshare, updateShared, updateSharedStay } from '../src/share';
 import { isTripFile, staleFile } from '../src/documentFiles';
 
 const LEGS = [
@@ -150,6 +153,25 @@ describe('joining', () => {
     assert.deepEqual(__storageDeleted(), ['shared/j1/owner/*']);
   });
 
+  test('the trip is marked before its records go, and a purge that broke off can be run again', async (t) => {
+    await share('owner', { journeyId: 'j1' });
+    __seed('shared_journeys/j1/documents/d1', { title: 'Passport', path: 'shared/j1/owner/all/d1.jpg', uploader_uid: 'owner' });
+    // The owner's phone reads the mark to tell this from a deleted document.
+    let marked: unknown;
+    const purge = t.mock.method(Object.getPrototypeOf(getFirestore()), 'recursiveDelete', async () => {
+      marked = __get('shared_journeys/j1')!.stopping;
+      throw new Error('broke off');
+    });
+    await assert.rejects(unshare('owner', { journeyId: 'j1' }), /broke off/);
+    purge.mock.restore();
+    assert.equal(marked, true);
+    await share('owner', { journeyId: 'j1' });
+    assert.equal(__get('shared_journeys/j1')!.stopping, false, 'shared again after all');
+    await unshare('owner', { journeyId: 'j1' });
+    assert.equal(__get('shared_journeys/j1'), undefined);
+    assert.equal(__get('shared_journeys/j1/documents/d1'), undefined);
+  });
+
   test('unsharing is the owner\'s alone', async () => {
     await share('owner', { journeyId: 'j1' });
     await rejects(unshare('anna', { journeyId: 'j1' }), 'permission-denied');
@@ -205,6 +227,35 @@ describe('the page', () => {
     // The owner's face, drawn from the hashed seed and not from their account id.
     assert.match(html, /api\.dicebear\.com\/10\.x\/thumbs\/svg\?seed=[0-9a-f]{16}&animationVariant=medium&backgroundColor=4dc1ff/);
     assert.doesNotMatch(html, /owner_uid|owner/);
+  });
+
+  test('speaks German to a German phone', async () => {
+    const { code } = await share('owner', { journeyId: 'j1' });
+    const html = sharePageHtml(code, __get('shared_journeys/j1') as any, true);
+    assert.match(html, /<html lang="de">/);
+    assert.match(html, /Denis lädt dich ein mitzukommen/);
+    assert.match(html, /2 Stopps/);
+    assert.match(html, /Nov/);
+    assert.doesNotMatch(html, /invites|Invite code|Open in|Get Nomadu|stops/);
+  });
+
+  test('a link that leads nowhere says so in the language of the browser', async () => {
+    const server = express().use(sharePage as any).listen(0);
+    try {
+      const { port } = server.address() as AddressInfo;
+      const open = async (code: string, language: string) => {
+        const res = await fetch(`http://127.0.0.1:${port}/${code}`, { headers: { 'Accept-Language': language } });
+        assert.equal(res.status, 404);
+        assert.match(res.headers.get('content-type')!, /charset=utf-8/i);
+        return res.text();
+      };
+      assert.equal(await open('nope', 'de-DE,de;q=0.9,en;q=0.8'), 'Das ist keine Einladung von Nomadu.');
+      assert.equal(await open('nope', 'en-US,en;q=0.9'), 'Not a Nomadu invite.');
+      assert.equal(await open('abcdefgh', 'de'), 'Diese Einladung ist nicht mehr gültig.');
+      assert.equal(await open('abcdefgh', 'fr'), 'This invite is no longer valid.');
+    } finally {
+      server.close();
+    }
   });
 
   test('escapes what the owner typed', async () => {
@@ -381,7 +432,10 @@ describe('friends who plan along', () => {
     const plan = { stop_id: 's1', status: 'options', check_in: '2026-11-01', check_out: '2026-11-04', options: [{ id: 'o1', name: 'Hanoi Loft' }], updated_at: '2026-09-02T10:00:00Z' };
     await rejects(updateSharedStay('anna', { journeyId: 'j1', plan }), 'permission-denied');
     await setMemberCanEdit('owner', { journeyId: 'j1', memberUid: 'anna', canEdit: true });
-    await rejects(updateSharedStay('anna', { journeyId: 'j1', plan: { ...plan, stop_id: 'elsewhere' } }), 'not-found');
+    // A stop that was removed meanwhile took its plan with it. Not an error:
+    // app versions in use give up on the whole trip at "not-found".
+    assert.deepEqual(await updateSharedStay('anna', { journeyId: 'j1', plan: { ...plan, stop_id: 'elsewhere' } }), { ok: false, stale: true });
+    assert.equal(__get('users/owner/accommodations/elsewhere'), undefined);
     assert.deepEqual(await updateSharedStay('anna', { journeyId: 'j1', plan }), { ok: true, stale: false });
     const own = __get('users/owner/accommodations/s1')! as any;
     assert.equal(own.journey_id, 'j1');
@@ -466,17 +520,71 @@ describe('a member\'s edit, merged into the owner\'s trip', () => {
     await updateShared('anna', { journeyId: 'j1', title: 'Nord nach Süd', legs: [H, U], base: { title: 'Vietnam', legs: [H, U] }, updatedAt: '2026-09-02T10:00:00Z' });
     assert.equal((__get('users/owner/journeys/j1')! as any).title, 'Nord nach Süd');
   });
+
+  test('a long title survives a friend adding a stop', async () => {
+    const long = 'Südostasien mit Anna, Lukas und Marie im Winter 2027';
+    __seed('users/owner/journeys/j1', { ...__get('users/owner/journeys/j1')!, title: long });
+    await editor();
+    await updateShared('anna', { journeyId: 'j1', title: long, legs: [H, U], base: { title: long, legs: [H] }, updatedAt: '2026-09-02T10:00:00Z' });
+    assert.equal((__get('users/owner/journeys/j1')! as any).title, long);
+  });
 });
 
 describe('the mirror follows the owner\'s trip', () => {
   test('whoever wrote the owner\'s trip, the mirror gets it', async () => {
     await share('owner', { journeyId: 'j1' });
     const own = { ...__get('users/owner/journeys/j1')!, title: 'By the agent', legs: [LEGS[0]] };
+    __seed('users/owner/journeys/j1', own);
     await refreshMirror('owner', 'j1', own);
     const mirror = __get('shared_journeys/j1')! as any;
     assert.equal(mirror.title, 'By the agent');
     assert.equal(mirror.legs.length, 1);
     assert.equal(mirror.owner_uid, 'owner', 'sharing itself is untouched');
+  });
+
+  test('an event that arrives late does not bring an older trip back', async () => {
+    await share('owner', { journeyId: 'j1' });
+    const older = __get('users/owner/journeys/j1')!;
+    __seed('users/owner/journeys/j1', { ...older, title: 'Newer' });
+    await refreshMirror('owner', 'j1', older);
+    assert.equal((__get('shared_journeys/j1')! as any).title, 'Newer');
+    // Nor does a late "deleted" take down a trip that is there.
+    await refreshMirror('owner', 'j1', { ...older, deleted: true });
+    assert.ok(__get('shared_journeys/j1'));
+  });
+
+  test('deleting a shared trip takes its documents, files and invite along', async () => {
+    const { code } = await share('owner', { journeyId: 'j1' });
+    await join('anna', { code });
+    __seed('shared_journeys/j1/documents/d1', { title: 'Passport', path: 'shared/j1/owner/d1.pdf' });
+    const gone = { ...__get('users/owner/journeys/j1')!, deleted: true };
+    __seed('users/owner/journeys/j1', gone);
+    // The owner's phone may have marked the mirror itself before this runs.
+    __seed('shared_journeys/j1', { ...__get('shared_journeys/j1')!, deleted: true });
+    await refreshMirror('anna', 'j1', gone);
+    assert.ok(__get('shared_journeys/j1/documents/d1'), 'only the owner\'s own trip counts');
+    await refreshMirror('owner', 'j1', gone);
+    assert.equal(__get('shared_journeys/j1'), undefined);
+    assert.equal(__get('shared_journeys/j1/documents/d1'), undefined);
+    assert.equal(__get(`invites/${code}`), undefined);
+    assert.deepEqual(__storageDeleted(), ['shared/j1/owner/*']);
+    await refreshMirror('owner', 'j1', gone);
+  });
+
+  test('shared again, the friends get the places to stay that did not change meanwhile', async () => {
+    const plan = { journey_id: 'j1', stop_id: 's1', status: 'options', options: [{ id: 'o1', name: 'Loft' }], local_id: 7, updated_at: Timestamp.fromDate(new Date('2026-09-02T10:00:00Z')), deleted: false };
+    __seed('users/owner/accommodations/s1', plan);
+    __seed('users/owner/accommodations/s2', { ...plan, stop_id: 's2', deleted: true });
+    __seed('users/owner/accommodations/x1', { ...plan, journey_id: 'j9' });
+    await share('owner', { journeyId: 'j1' });
+    await unshare('owner', { journeyId: 'j1' });
+    await share('owner', { journeyId: 'j1' });
+    const stays = (__get('shared_journeys/j1')! as any).accommodations;
+    assert.deepEqual(Object.keys(stays), ['s1']);
+    const entry = stays.s1;
+    assert.equal(entry.local_id, undefined);
+    await refreshMirrorStay('owner', 's1', plan);
+    assert.deepEqual((__get('shared_journeys/j1')! as any).accommodations.s1, entry, 'the same as the live copy');
   });
 
   test('not a trip that is not shared, and not someone else\'s mirror', async () => {
@@ -504,6 +612,24 @@ describe('the mirror follows the owner\'s trip', () => {
 describe('members on the owner\'s trip', () => {
   const travellers = () => (__get('users/owner/journeys/j1')! as any).travellers as any[];
   const stamp = () => (__get('users/owner/journeys/j1')! as any).updated_at.toMillis();
+
+  test('a name the owner gave a friend stays, the face still follows', async () => {
+    const { code } = await share('owner', { journeyId: 'j1' });
+    await join('anna', { code, name: 'Anna' });
+    __seed('users/owner/journeys/j1', {
+      ...__get('users/owner/journeys/j1')!,
+      travellers: travellers().map((t) => (t.uid === 'anna' ? { ...t, name: 'Schwesterherz', renamed: true } : t)),
+    });
+    await refreshMirror('owner', 'j1', __get('users/owner/journeys/j1'));
+    __seed('users/anna', { displayName: 'Anna B', avatar: 'annaface3' });
+    await spreadProfile('anna', { displayName: 'Anna' }, { displayName: 'Anna B', avatar: 'annaface3' });
+    await join('anna', { code, name: 'Anna B' });
+    for (const list of [travellers(), (__get('shared_journeys/j1')! as any).travellers as any[]]) {
+      const anna = list.find((t) => t.uid === 'anna');
+      assert.equal(anna.name, 'Schwesterherz');
+      assert.equal(anna.avatar, 'annaface3');
+    }
+  });
 
   test('joining puts the friend on the owner\'s trip and in the mirror, under an id every phone agrees on', async () => {
     const { code } = await share('owner', { journeyId: 'j1' });

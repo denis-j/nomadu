@@ -7,6 +7,14 @@ import { getExpensesForJourney, type LocalExpense } from '../lib/expenses';
 import { sortExpenses } from '../lib/expenseModel';
 import { travellerName } from '../lib/i18n/translate';
 
+type JourneyPeople = ReturnType<typeof useJourneyDocuments>;
+
+/** The account's own row: the one with its uid; on an own trip the "You" row before it carried one. */
+export function myTravellerId(travellers: JourneyPeople['travellers'], uid: JourneyPeople['uid'], owner: JourneyPeople['owner']): string | null {
+  const mine = travellers.find((t) => !!uid && t.uid === uid) ?? (owner ? null : travellers.find((t) => t.name === 'You' && !t.uid));
+  return mine?.sync_id ?? null;
+}
+
 /**
  * The travellers of a journey as expenses name them: by their sync id,
  * with the face and the label the rest of the app draws for them, and
@@ -24,12 +32,7 @@ export function useTravellerPeople(journeyId: number) {
     }
     return map;
   }, [travellers, uid, owner]);
-  // The account's own row: the one with its uid; on an own trip the "You"
-  // row before it carried one.
-  const meId = useMemo(() => {
-    const mine = travellers.find((t) => !!uid && t.uid === uid) ?? (owner ? null : travellers.find((t) => t.name === 'You' && !t.uid));
-    return mine?.sync_id ?? null;
-  }, [travellers, uid, owner]);
+  const meId = useMemo(() => myTravellerId(travellers, uid, owner), [travellers, uid, owner]);
   const travellerIds = useMemo(() => travellers.map((t) => t.sync_id).filter((id): id is string => !!id), [travellers]);
   // Names as shown: "You" stays the stored label in `people` and becomes "Du" here.
   const nameOf = useCallback((id: string | null) => travellerName(id ? people.get(id)?.label ?? 'Someone' : 'Someone'), [people]);

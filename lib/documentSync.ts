@@ -1,15 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
-import { FirestoreError, Timestamp, collection, deleteDoc, doc, getDocs, onSnapshot, query, setDoc, where, type DocumentData, type Unsubscribe } from 'firebase/firestore';
+import { Timestamp, collection, deleteDoc, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, setDoc, where, type DocumentData, type QuerySnapshot, type Unsubscribe } from 'firebase/firestore';
 import { getDownloadURL, getMetadata, ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from './firebase';
 import {
   deleteJourneyDocument,
   getAllJourneysForSync,
+  getJourneyBySyncId,
   getJourneyDocumentBySyncId,
   getJourneyDocuments,
   getJourneyTravellers,
   setJourneyDocumentCloudPath,
+  setJourneyDocumentFormerTraveller,
   upsertJourneyDocumentFromCloud,
   type JourneyDocument,
   type JourneyForSync,
@@ -37,6 +39,11 @@ import { parseSyncStamp } from './syncTime';
  */
 
 const MAX_BYTES = 20 * 1024 * 1024;
+
+/** By its code: `instanceof FirestoreError` is never true, the SDK resets the prototype of its errors. */
+function codeOf(err: unknown): unknown {
+  return (err as { code?: unknown } | null)?.code;
+}
 
 function recordsOf(journeySyncId: string) {
   return collection(db, 'shared_journeys', journeySyncId, 'documents');
@@ -75,6 +82,10 @@ interface PendingDelete {
 }
 
 let pendingDeletes: PendingDelete[] | null = null;
+/** Deleted here and in the cloud since the app started: a list read before that still names them. */
+const deletedHere = new Set<string>();
+/** On their way up right now. Deleted meanwhile, the push deletes the record once it is written. */
+const sending = new Set<string>();
 // One read-modify-write at a time, so two deletes in a row both stay.
 let pendingQueue: Promise<unknown> = Promise.resolve();
 
@@ -93,6 +104,7 @@ async function readPendingDeletes(): Promise<PendingDelete[]> {
 export async function forgetPendingDeletes(): Promise<void> {
   await pendingQueue;
   pendingDeletes = [];
+  deletedHere.clear();
   await AsyncStorage.removeItem(PENDING_DELETES_KEY);
 }
 
@@ -107,11 +119,13 @@ function changePendingDeletes(change: (list: PendingDelete[]) => PendingDelete[]
 
 /** The record deleted in the cloud; once confirmed, or when it never can be, it is forgotten. */
 async function deleteRecord(p: PendingDelete): Promise<void> {
+  if (sending.has(p.doc)) return;
   try {
     await deleteDoc(doc(recordsOf(p.journey), p.doc));
+    deletedHere.add(p.doc);
   } catch (err) {
     // Not ours to delete (another account on this phone now): trying again will not help.
-    if (!(err instanceof FirestoreError && err.code === 'permission-denied')) throw err;
+    if (codeOf(err) !== 'permission-denied') throw err;
   }
   await changePendingDeletes((list) => list.filter((x) => x.doc !== p.doc));
 }
@@ -124,7 +138,12 @@ async function retryPendingDeletes(): Promise<void> {
 }
 
 async function isPendingDelete(id: string): Promise<boolean> {
-  return (await readPendingDeletes()).some((x) => x.doc === id);
+  return deletedHere.has(id) || (await readPendingDeletes()).some((x) => x.doc === id);
+}
+
+/** Deleted here, or gone with its trip: the push works from a list it read earlier. */
+async function isGone(id: string): Promise<boolean> {
+  return (await isPendingDelete(id)) || !(await getJourneyDocumentBySyncId(id));
 }
 
 interface Party {
@@ -146,6 +165,7 @@ async function parties(): Promise<Party[]> {
 
 /** The account a document is for, or null for everyone; undefined when it may not leave the phone. */
 function audienceOf(d: JourneyDocument, party: Party, uid: string): string | null | undefined {
+  if (d.former_traveller) return undefined;
   if (d.traveller_id === null) return null;
   const t = party.travellers.find((x) => x.id === d.traveller_id);
   if (!t?.uid) return undefined;
@@ -153,21 +173,32 @@ function audienceOf(d: JourneyDocument, party: Party, uid: string): string | nul
   return t.uid === uid ? undefined : t.uid;
 }
 
-/** Push what may leave: new files uploaded, records of changed ones rewritten. */
-export async function pushDocumentsToCloud(uid: string): Promise<void> {
+/** Added here to a followed trip, meant for others too, and not in the cloud yet. */
+export async function hasUnsentDocuments(journey: JourneyForSync, uid: string): Promise<boolean> {
+  const party: Party = { journey, member: !!journey.shared_owner_uid, travellers: await getJourneyTravellers(journey.id) };
+  return (await getJourneyDocuments(journey.id)).some(
+    (d) => !d.cloud_path && (!d.uploader_uid || d.uploader_uid === uid) && audienceOf(d, party, uid) !== undefined,
+  );
+}
+
+/** Push what may leave: new files uploaded, records of changed ones rewritten. `only` limits it to one trip. */
+export async function pushDocumentsToCloud(uid: string, only?: string): Promise<void> {
   await retryPendingDeletes();
   for (const party of await parties()) {
+    if (only && party.journey.sync_id !== only) continue;
     const records = new Map<string, DocumentData>();
     try {
       // Members may only list what is theirs; the owner sees the lot.
       const snaps = party.member
         ? await Promise.all([
-            getDocs(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', uid))),
-            getDocs(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', null))),
+            getDocsFromServer(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', uid))),
+            getDocsFromServer(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', null))),
           ])
-        : [await getDocs(recordsOf(party.journey.sync_id))];
+        : [await getDocsFromServer(recordsOf(party.journey.sync_id))];
       for (const snap of snaps) snap.forEach((d) => records.set(d.id, d.data()));
     } catch (err) {
+      // No connection: for the caller, which tries the whole sync again later.
+      if (codeOf(err) === 'unavailable') throw err;
       reportError(err, 'documents:push-list');
       continue;
     }
@@ -176,10 +207,18 @@ export async function pushDocumentsToCloud(uid: string): Promise<void> {
     const ownerUid = party.journey.shared_owner_uid ?? uid;
     for (const d of await getJourneyDocuments(party.journey.id)) {
       if (!d.sync_id) continue;
+      const record = records.get(d.sync_id);
+      // In the cloud without this phone knowing: put back from the stash, or
+      // the app closed between the record and this note of it.
+      if (!d.cloud_path && typeof record?.path === 'string') {
+        d.cloud_path = record.path;
+        await setJourneyDocumentCloudPath(d.id, d.cloud_path);
+      }
       // Not ours to rewrite: a document that came from someone else.
       if (d.uploader_uid && d.uploader_uid !== uid) continue;
-      const record = records.get(d.sync_id);
       const audience = audienceOf(d, party, uid);
+      // Their person is off the trip: a record stays theirs, for when they are back.
+      if (d.former_traveller) continue;
       if (audience === undefined) {
         // No longer for anyone else (given to yourself, or to a name without
         // an account): the cloud copy goes, where it used to stay visible to
@@ -200,7 +239,11 @@ export async function pushDocumentsToCloud(uid: string): Promise<void> {
       const wanted = cloudPathFor(party.journey.sync_id, ownerUid, audience, d.sync_id, d.file_name);
       const localStamp = d.updated_at ? parseSyncStamp(d.updated_at) : new Date(0);
       if (record && record.updated_at instanceof Timestamp && record.updated_at.toDate() >= localStamp) continue;
+      // Another push has it in hand.
+      if (sending.has(d.sync_id)) continue;
+      sending.add(d.sync_id);
       try {
+        if (await isGone(d.sync_id)) continue;
         // The file may already be up there: a record with a path means the
         // upload happened, on this phone or another. Uploading again is an
         // overwrite, which the storage rules refuse, and the attempt was
@@ -224,6 +267,8 @@ export async function pushDocumentsToCloud(uid: string): Promise<void> {
             await uploadBytes(target, blob, { contentType: d.mime ?? undefined });
           }
         }
+        // Without its record nobody finds the file, and it goes with the trip's.
+        if (await isGone(d.sync_id)) continue;
         await setDoc(doc(recordsOf(party.journey.sync_id), d.sync_id), {
           title: d.title,
           kind: d.kind,
@@ -242,6 +287,12 @@ export async function pushDocumentsToCloud(uid: string): Promise<void> {
         if (d.cloud_path !== cloudPath) await setJourneyDocumentCloudPath(d.id, cloudPath);
       } catch (err) {
         reportError(err, 'documents:push');
+      } finally {
+        sending.delete(d.sync_id);
+        // Deleted meanwhile: now the record can go. Not awaited, like the retries.
+        if (await isPendingDelete(d.sync_id)) {
+          deleteRecord({ journey: party.journey.sync_id, doc: d.sync_id }).catch((err) => reportError(err, 'documents:delete-record'));
+        }
       }
     }
   }
@@ -271,7 +322,11 @@ async function takeRecord(party: Party, id: string, x: DocumentData, uid: string
   const travellerUid = typeof x.traveller_uid === 'string' ? x.traveller_uid : null;
   const traveller = travellerUid ? party.travellers.find((t) => t.uid === travellerUid) ?? null : null;
   // A friend we cannot place yet (their traveller row is still on its way): next time.
-  if (travellerUid && !traveller) return;
+  if (travellerUid && !traveller) {
+    // Or one who is off the trip: earlier versions left theirs without a sign of it.
+    if (existing && existing.traveller_id === null && !existing.former_traveller) await setJourneyDocumentFormerTraveller(existing.id, travellerUid);
+    return;
+  }
   const path = String(x.path ?? '');
   const checked = checkedDocumentPath(path, party.journey.sync_id, party.journey.shared_owner_uid ?? uid, id);
   if (!checked) {
@@ -299,6 +354,22 @@ async function takeRecord(party: Party, id: string, x: DocumentData, uid: string
   });
 }
 
+/**
+ * Is the trip still shared? Stopping deletes its records too, and the
+ * owner's phone, still listening, took that as someone removing the
+ * documents one by one. The records go first, so the server marks the trip
+ * (`stopping`, functions/src/share.ts) before it touches them.
+ */
+async function stillShared(journeySyncId: string): Promise<boolean> {
+  try {
+    const trip = (await getDocFromServer(doc(db, 'shared_journeys', journeySyncId))).data();
+    return !!trip && trip.stopping !== true;
+  } catch (err) {
+    if (codeOf(err) === 'permission-denied') return false;
+    throw err;
+  }
+}
+
 /** A record that is gone: so is our copy, if it came from the cloud. */
 async function dropRecord(id: string): Promise<void> {
   const existing = await getJourneyDocumentBySyncId(id);
@@ -312,12 +383,17 @@ async function dropRecord(id: string): Promise<void> {
 export async function pullDocumentsFromCloud(uid: string): Promise<void> {
   for (const party of await parties()) {
     try {
+      // Before the list: a document whose upload finishes while it is read
+      // has a cloud path and is not on it, which is not "removed".
+      const before = await getJourneyDocuments(party.journey.id);
+      // From the server: offline, `getDocs` answers with an empty list from
+      // the cache, and every shared document would be dropped, file included.
       const snaps = party.member
         ? await Promise.all([
-            getDocs(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', uid))),
-            getDocs(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', null))),
+            getDocsFromServer(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', uid))),
+            getDocsFromServer(query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', null))),
           ])
-        : [await getDocs(recordsOf(party.journey.sync_id))];
+        : [await getDocsFromServer(recordsOf(party.journey.sync_id))];
       const seen = new Set<string>();
       for (const snap of snaps) {
         for (const d of snap.docs) {
@@ -326,10 +402,11 @@ export async function pullDocumentsFromCloud(uid: string): Promise<void> {
         }
       }
       // Ours that are no longer there: removed on another phone.
-      for (const d of await getJourneyDocuments(party.journey.id)) {
-        if (d.sync_id && d.cloud_path && !seen.has(d.sync_id) && audienceOf(d, party, uid) !== undefined) await dropRecord(d.sync_id);
-      }
+      const gone = before.filter((d) => d.sync_id && d.cloud_path && !seen.has(d.sync_id) && audienceOf(d, party, uid) !== undefined);
+      if (gone.length === 0 || (!party.member && !(await stillShared(party.journey.sync_id)))) continue;
+      for (const d of gone) await dropRecord(d.sync_id!);
     } catch (err) {
+      if (codeOf(err) === 'unavailable') throw err;
       reportError(err, 'documents:pull');
     }
   }
@@ -338,29 +415,65 @@ export async function pullDocumentsFromCloud(uid: string): Promise<void> {
 /**
  * Live: a document a friend adds shows up while the wallet is open. One
  * listener per shared trip and audience; `refresh` is called whenever a
- * record lands or goes, so the screen can re-read.
+ * record lands or goes, so the screen can re-read. `update` is called when
+ * trips may have been shared, joined or left: it listens to the new ones,
+ * whose first snapshot brings what is there already, and lets go of the rest.
  */
-export async function watchDocuments(uid: string, refresh: () => void): Promise<Unsubscribe> {
-  const subs: Unsubscribe[] = [];
-  for (const party of await parties()) {
+export function watchDocuments(uid: string, refresh: () => void): { update: () => Promise<void>; stop: Unsubscribe } {
+  let stopped = false;
+  // By row id: a trip that was left and joined again is a new row.
+  const watched = new Map<number, Unsubscribe>();
+  const unwatch = (id: number) => {
+    watched.get(id)?.();
+    watched.delete(id);
+  };
+  const watch = (party: Party) => {
+    const { id, sync_id } = party.journey;
     const queries = party.member
-      ? [query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', uid)), query(recordsOf(party.journey.sync_id), where('traveller_uid', '==', null))]
-      : [query(recordsOf(party.journey.sync_id))];
-    for (const q of queries) {
-      subs.push(onSnapshot(q, async (snapshot) => {
-        for (const change of snapshot.docChanges()) {
-          try {
-            if (change.type === 'removed') await dropRecord(change.doc.id);
-            else await takeRecord(party, change.doc.id, change.doc.data(), uid);
-          } catch (err) {
-            reportError(err, 'documents:realtime');
+      ? [query(recordsOf(sync_id), where('traveller_uid', '==', uid)), query(recordsOf(sync_id), where('traveller_uid', '==', null))]
+      : [query(recordsOf(sync_id))];
+    // One snapshot after the other: a record removed while its file is still
+    // being fetched must not be put in place afterwards.
+    let queue: Promise<void> = Promise.resolve();
+    const apply = async (snapshot: QuerySnapshot) => {
+      for (const change of snapshot.docChanges()) {
+        if (!watched.has(id)) return;
+        try {
+          if (change.type === 'removed') {
+            // An answer from the cache is no proof; the next pull settles it.
+            if (!snapshot.metadata.fromCache && (party.member || (await stillShared(sync_id)))) await dropRecord(change.doc.id);
+          } else {
+            // Read now: friends join while this listens.
+            const travellers = await getJourneyTravellers(id);
+            await takeRecord({ ...party, travellers }, change.doc.id, change.doc.data(), uid);
           }
+        } catch (err) {
+          reportError(err, 'documents:realtime');
         }
-        if (snapshot.docChanges().length) refresh();
-      }, (err) => reportError(err, 'documents:listen')));
-    }
-  }
-  return () => subs.forEach((u) => u());
+      }
+      if (snapshot.docChanges().length) refresh();
+    };
+    const subs = queries.map((q) => onSnapshot(q, (snapshot) => {
+      queue = queue.then(() => apply(snapshot));
+    }, (err) => {
+      // Over for good after an error; the next update may start it again.
+      unwatch(id);
+      reportError(err, 'documents:listen');
+    }));
+    watched.set(id, () => subs.forEach((u) => u()));
+  };
+  return {
+    update: async () => {
+      const shared = await parties();
+      if (stopped) return;
+      for (const id of [...watched.keys()]) if (!shared.some((p) => p.journey.id === id)) unwatch(id);
+      for (const party of shared) if (!watched.has(party.journey.id)) watch(party);
+    },
+    stop: () => {
+      stopped = true;
+      [...watched.keys()].forEach(unwatch);
+    },
+  };
 }
 
 /**
@@ -374,7 +487,9 @@ export async function watchDocuments(uid: string, refresh: () => void): Promise<
  * failed write is retried by the next push.
  */
 export async function deleteDocumentEverywhere(d: JourneyDocument, journeySyncId: string | null): Promise<void> {
-  if (d.cloud_path && d.sync_id && journeySyncId) {
+  // On a shared trip also without a cloud path: its upload may be running.
+  const trip = journeySyncId ? await getJourneyBySyncId(journeySyncId) : null;
+  if (d.sync_id && journeySyncId && (d.cloud_path || trip?.share_code || trip?.shared_owner_uid)) {
     const pending = { journey: journeySyncId, doc: d.sync_id };
     try {
       await changePendingDeletes((list) => [...list.filter((x) => x.doc !== pending.doc), pending]);

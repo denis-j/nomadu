@@ -1,4 +1,4 @@
-import { countDays, eachDay, fromYmd } from './days';
+import { atNoon, countDays, eachDay, fromYmd } from './days';
 
 /**
  * The numbers on the Tracking screen, computed from a list of trips.
@@ -54,12 +54,14 @@ export function statsFromTrips(
   now: Date = new Date(),
 ): Stats {
   const home = homeCountryCode ? homeCountryCode.toUpperCase() : null;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  // Noon, like the trips' own dates from fromYmd: with midnight here, a stay
+  // that begins on the last day of the window counted as starting after it.
+  const today = atNoon(now);
 
-  const windowStart = year === null ? null : new Date(year, 0, 1);
+  const windowStart = year === null ? null : new Date(year, 0, 1, 12);
   let windowEnd = today;
   if (year !== null) {
-    const yearEnd = new Date(year, 11, 31);
+    const yearEnd = new Date(year, 11, 31, 12);
     windowEnd = yearEnd < today ? yearEnd : today;
   }
 

@@ -24,6 +24,7 @@ import { Typography } from '../../constants/typography';
 import { googleSignInAvailable, useGoogleAuth } from '../../hooks/useGoogleAuth';
 import { signInWithEmail, signInWithApple } from '../../lib/auth';
 import { showToast } from '../../lib/toast';
+import { authErrorText, isCancelled } from '../../lib/i18n/authErrorText';
 import { useTranslation } from '../../contexts/LanguageContext';
 
 const LOGO_SIZE = 130;
@@ -64,8 +65,8 @@ export default function SignInScreen() {
     setLoading(true);
     try {
       await signInWithEmail(email.trim(), password);
-    } catch (e: any) {
-      showToast(e.message ?? t('auth.somethingWrong'), 'error');
+    } catch (e) {
+      showToast(authErrorText(e, t('auth.somethingWrong'), true), 'error');
     } finally {
       setLoading(false);
     }
@@ -75,8 +76,8 @@ export default function SignInScreen() {
     setLoading(true);
     try {
       await signInWithApple();
-    } catch (e: any) {
-      if (e.code !== 'ERR_REQUEST_CANCELED') showToast(e.message ?? t('auth.appleFailed'), 'error');
+    } catch (e) {
+      if (!isCancelled(e)) showToast(authErrorText(e, t('auth.appleFailed')), 'error');
     } finally {
       setLoading(false);
     }
@@ -86,8 +87,8 @@ export default function SignInScreen() {
     setLoading(true);
     try {
       await googleSignIn();
-    } catch (e: any) {
-      if (!e.message?.includes('cancelled')) showToast(e.message ?? t('auth.googleFailed'), 'error');
+    } catch (e) {
+      if (!isCancelled(e)) showToast(authErrorText(e, t('auth.googleFailed')), 'error');
     } finally {
       setLoading(false);
     }

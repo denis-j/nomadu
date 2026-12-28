@@ -33,8 +33,8 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
     opening = (async () => {
       const database = await SQLite.openDatabaseAsync('nomad.db');
       await migrate(database);
-      db = database;
-      return database;
+      db = oneWriterAtATime(database);
+      return db;
     })().catch((err) => {
       // Let the next caller retry instead of being stuck on a rejected promise.
       opening = null;
@@ -42,6 +42,36 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
     });
   }
   return opening;
+}
+
+/**
+ * SQLite lets one connection write at a time, and a transaction here runs on
+ * a connection of its own: whatever else wanted to write meanwhile (an edit
+ * while the first sync applies a trip) failed with "database is locked" and
+ * was lost. So every write waits for the one before it. Reads do not wait.
+ * Inside a transaction only its own `tx` may write, anything else would wait
+ * for the transaction it is part of.
+ */
+function oneWriterAtATime(database: SQLite.SQLiteDatabase): SQLite.SQLiteDatabase {
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <A extends unknown[], R>(write: (...args: A) => Promise<R>) => (...args: A): Promise<R> => {
+    const result = last.then(() => write(...args));
+    last = result.catch(() => {});
+    return result;
+  };
+  database.runAsync = inTurn(database.runAsync.bind(database)) as typeof database.runAsync;
+  database.execAsync = inTurn(database.execAsync.bind(database));
+  database.withExclusiveTransactionAsync = inTurn(database.withExclusiveTransactionAsync.bind(database));
+  return database;
+}
+
+/** Several writes as one: all of them or none, and nothing of the sync in between. */
+async function inTransaction<T>(work: (tx: SQLite.SQLiteDatabase) => Promise<T>): Promise<T> {
+  let result: T;
+  await (await getDatabase()).withExclusiveTransactionAsync(async (tx) => {
+    result = await work(tx);
+  });
+  return result!;
 }
 
 /**
@@ -54,7 +84,10 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
 // steps without a bump at first, so installs already at 5 never got them
 // and every pull of a journey failed on the missing column.
 // 7: the expenses table.
-const SCHEMA_VERSION = 7;
+// 8: journey_travellers.renamed.
+// 9: trips.extension.
+// 10: journey_documents.former_traveller.
+const SCHEMA_VERSION = 10;
 
 async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // Per connection, so on every open.
@@ -296,6 +329,9 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   if (!colNames.includes('deleted')) {
     await database.execAsync(`ALTER TABLE trips ADD COLUMN deleted INTEGER DEFAULT 0`);
   }
+  if (!colNames.includes('extension')) {
+    await database.execAsync(`ALTER TABLE trips ADD COLUMN extension TEXT`);
+  }
 
   // Migration: one row per cloud document.
   //
@@ -353,6 +389,9 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     // The face a traveller picked (a DiceBear seed, lib/profile.ts); null
     // draws the default from their account or row id.
     ['journey_travellers', 'avatar TEXT'],
+    // A friend who joined, under a name the owner gave them: kept when the
+    // member list, with the name of their account, is read again.
+    ['journey_travellers', 'renamed INTEGER NOT NULL DEFAULT 0'],
     // A plan that came with a friend's trip: shown, never pushed as ours.
     ['accommodations', 'followed INTEGER NOT NULL DEFAULT 0'],
     // A friend's trip the owner lets us plan: `shared_can_edit` mirrors the
@@ -371,6 +410,9 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     ['journey_documents', 'uploader_uid TEXT'],
     ['journey_documents', 'cloud_path TEXT'],
     ['journey_documents', 'updated_at TEXT'],
+    // Whose it was (account, else traveller id) once that person is off the
+    // trip: without a traveller, but not for everyone.
+    ['journey_documents', 'former_traveller TEXT'],
   ] as const) {
     const cols = (await database.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map((c) => c.name);
     if (!cols.includes(column.split(' ')[0])) await database.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column}`);
@@ -379,6 +421,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     await database.runAsync('UPDATE journey_documents SET sync_id = ? WHERE id = ?', [Crypto.randomUUID(), row.id]);
   }
   await database.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS idx_journey_documents_sync_id ON journey_documents(sync_id)');
+  // A pull removes travellers without the foreign keys: their documents still
+  // name a row that is gone.
+  await database.execAsync(`UPDATE journey_documents SET former_traveller = CAST(traveller_id AS TEXT), traveller_id = NULL
+    WHERE traveller_id IS NOT NULL AND traveller_id NOT IN (SELECT id FROM journey_travellers)`);
 
   // Migration: itineraries are chains (see `chainDates`). Trips planned before
   // that rule could hold gaps between stops; close them once.
@@ -444,12 +490,41 @@ export interface Trip {
   sync_id: string | null;
   updated_at: string | null;
   deleted: number;
+  /** What tracking moved the last day of since, JSON, see `Extension`. */
+  extension?: string | null;
   /**
    * On entries from `getAllTrips`: every row folded into this one, oldest
    * first. The timeline shows one "Berlin" for three consecutive rows, so
    * deleting or editing it has to reach all three.
    */
   member_ids?: number[];
+}
+
+/**
+ * A stay whose last day was only moved on by tracking: the stamp and the last
+ * day it had before. The sync compares whole rows by their stamp, and to it
+ * the row would look newer than a correction made elsewhere in the meantime,
+ * which knew nothing of the new day. Holds while the row carries the stamp
+ * `at`; any other write gives it another one.
+ */
+interface Extension {
+  at: string;
+  from: string | null;
+  end: string | null;
+}
+
+function extensionOf(trip: Pick<Trip, 'updated_at' | 'extension'>): Extension | null {
+  const extension = trip.extension ? (JSON.parse(trip.extension) as Extension) : null;
+  return extension?.at === trip.updated_at ? extension : null;
+}
+
+/**
+ * Length of a stay in calendar days, an open one up to today. The `days` column
+ * is only as fresh as the last write to the row, so whatever is shown is
+ * counted again when it is read.
+ */
+function tripDays(startDate: string, endDate: string | null): number {
+  return Math.max(1, countDays(parseDate(startDate), endDate ? parseDate(endDate) : new Date()));
 }
 
 export async function insertTripManual(
@@ -462,9 +537,7 @@ export async function insertTripManual(
   longitude?: number | null,
 ): Promise<number> {
   const database = await getDatabase();
-  const start = new Date(startDate);
-  const end = endDate ? new Date(endDate) : new Date();
-  const days = Math.max(1, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+  const days = tripDays(startDate, endDate);
   const result = await database.runAsync(
     `INSERT INTO trips (city, country, country_code, latitude, longitude, start_date, end_date, days, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
@@ -485,12 +558,16 @@ export async function updateTrip(
   longitude?: number | null,
 ): Promise<void> {
   const database = await getDatabase();
-  const start = parseDate(startDate);
-  const end = endDate ? parseDate(endDate) : new Date();
-  const days = Math.max(1, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+  const days = tripDays(startDate, endDate);
   await database.runAsync(
     `UPDATE trips SET city=?, country=?, country_code=?, latitude=?, longitude=?, start_date=?, end_date=?, days=?, updated_at=datetime('now') WHERE id=?`,
     [city, country, countryCode, latitude ?? null, longitude ?? null, startDate, endDate ?? null, days, id],
+  );
+  // Entered by a person from here on, also when the last day is the very one
+  // tracking wrote: turning off "still traveling" preselects today.
+  await database.runAsync(
+    `UPDATE app_meta SET value = json_set(value, '$.tripId', 0) WHERE key = ? AND json_extract(value, '$.tripId') = ?`,
+    [BOOKED_KEY, id],
   );
   timelineChanged();
 }
@@ -518,42 +595,61 @@ export async function insertTrip(
   return result.lastInsertRowId;
 }
 
-/** Extend or close a trip to a local calendar day; never moves it backwards. */
+/**
+ * Extend or close a trip to a local calendar day; never moves it backwards.
+ * A fix that changes nothing must not touch the row: the sync keeps the newer
+ * of two rows, and a fresh `updated_at` overruled a correction made elsewhere.
+ */
 export async function updateTripEndDate(tripId: number, endDate: string): Promise<void> {
   const database = await getDatabase();
-  await database.runAsync(
+  // With milliseconds, unlike the stamp of an edit, so the two never match.
+  const now = new Date().toISOString();
+  const { changes } = await database.runAsync(
     `UPDATE trips SET
-       end_date = CASE WHEN end_date IS NULL OR end_date < ? THEN ? ELSE end_date END,
-       days = MAX(1, CAST(julianday(MAX(COALESCE(end_date, ?), ?)) - julianday(start_date) AS INTEGER) + 1),
-       updated_at = datetime('now')
-     WHERE id = ?`,
-    [endDate, endDate, endDate, endDate, tripId],
+       end_date = ?,
+       days = MAX(1, CAST(julianday(?) - julianday(start_date) AS INTEGER) + 1),
+       extension = CASE WHEN json_extract(extension, '$.at') = updated_at THEN json_set(extension, '$.at', ?)
+                   ELSE json_object('at', ?, 'from', updated_at, 'end', end_date) END,
+       updated_at = ?
+     WHERE id = ? AND (end_date IS NULL OR end_date < ?)`,
+    [endDate, endDate, now, now, now, tripId, endDate],
   );
-  timelineChanged();
+  if (changes > 0) timelineChanged();
 }
 
 /**
  * Apply a repair plan from `planRepair`: absorbing trips get their new end,
  * noise is tombstoned so the deletion syncs like any other.
  */
-export async function applyTripRepair(plan: { extend: { id: number; end_date: string | null }[]; remove: number[] }): Promise<void> {
-  const database = await getDatabase();
-  for (const { id, end_date } of plan.extend) {
-    await database.runAsync(
-      `UPDATE trips SET
-         end_date = ?,
-         days = MAX(1, CAST(julianday(COALESCE(?, date('now', 'localtime'))) - julianday(start_date) AS INTEGER) + 1),
-         updated_at = datetime('now')
-       WHERE id = ?`,
-      [end_date, end_date, id],
-    );
-  }
-  for (const id of plan.remove) {
-    await database.runAsync(
-      `UPDATE trips SET deleted = 1, updated_at = datetime('now') WHERE id = ?`,
-      [id],
-    );
-  }
+export async function applyTripRepair(plan: { extend: { id: number; end_date: string | null; absorbed: number[] }[]; remove: number[] }): Promise<void> {
+  await inTransaction(async (database) => {
+    for (const { id, end_date, absorbed } of plan.extend) {
+      await database.runAsync(
+        `UPDATE trips SET
+           end_date = ?,
+           days = MAX(1, CAST(julianday(COALESCE(?, date('now', 'localtime'))) - julianday(start_date) AS INTEGER) + 1),
+           updated_at = datetime('now')
+         WHERE id = ?`,
+        [end_date, end_date, id],
+      );
+      // The stay tracking carries is part of this one now. While the last day
+      // is still the one it wrote, it goes on moving it; else it was entered.
+      if (end_date === null) continue;
+      for (const from of absorbed) {
+        await database.runAsync(
+          `UPDATE app_meta SET value = json_set(value, '$.tripId', ?)
+           WHERE key = ? AND json_extract(value, '$.tripId') = ? AND json_extract(value, '$.endDate') = ?`,
+          [id, BOOKED_KEY, from, end_date],
+        );
+      }
+    }
+    for (const id of plan.remove) {
+      await database.runAsync(
+        `UPDATE trips SET deleted = 1, updated_at = datetime('now') WHERE id = ?`,
+        [id],
+      );
+    }
+  });
   timelineChanged();
 }
 
@@ -632,8 +728,6 @@ export async function getAllTrips(): Promise<Trip[]> {
       if (prev.end_date !== null) {
         prev.end_date = curr.end_date === null || curr.end_date > prev.end_date ? curr.end_date : prev.end_date;
       }
-      const end = prev.end_date ? parseDate(prev.end_date) : new Date();
-      prev.days = Math.max(1, countDays(parseDate(prev.start_date), end));
       prev.member_ids!.push(curr.id);
       // Keep coords from whichever has them
       if (!prev.latitude && curr.latitude) {
@@ -644,6 +738,8 @@ export async function getAllTrips(): Promise<Trip[]> {
       merged.push({ ...curr, member_ids: [curr.id] });
     }
   }
+
+  for (const trip of merged) trip.days = tripDays(trip.start_date, trip.end_date);
 
   // Return newest first
   merged.reverse();
@@ -660,6 +756,16 @@ export async function getAllTrips(): Promise<Trip[]> {
   }
 
   return merged;
+}
+
+/** The day a country was first visited, null when there is no stay there. */
+export async function getFirstVisit(countryCode: string): Promise<string | null> {
+  const database = await getDatabase();
+  const row = await database.getFirstAsync<{ first: string | null }>(
+    'SELECT MIN(start_date) AS first FROM trips WHERE deleted = 0 AND UPPER(country_code) = ?',
+    [countryCode.toUpperCase()],
+  );
+  return row?.first ?? null;
 }
 
 /** The timeline entry a row belongs to: the row itself plus any it was merged with. */
@@ -724,7 +830,7 @@ export async function getTripsByCity(city: string, countryCode: string): Promise
   const raw = await database.getAllAsync<Trip>(
     `SELECT * FROM trips
      WHERE LOWER(city) = LOWER(?) AND country_code = ? AND deleted = 0
-     ORDER BY start_date ASC`,
+     ORDER BY start_date ASC, id ASC`,
     [city, countryCode],
   );
   if (raw.length === 0) return [];
@@ -744,8 +850,6 @@ export async function getTripsByCity(city: string, countryCode: string): Promise
       if (prev.end_date !== null) {
         prev.end_date = curr.end_date === null || curr.end_date > prev.end_date ? curr.end_date : prev.end_date;
       }
-      const end = prev.end_date ? parseDate(prev.end_date) : new Date();
-      prev.days = Math.max(1, countDays(parseDate(prev.start_date), end));
       if (!prev.latitude && curr.latitude) {
         prev.latitude = curr.latitude;
         prev.longitude = curr.longitude;
@@ -755,10 +859,16 @@ export async function getTripsByCity(city: string, countryCode: string): Promise
     }
   }
 
-  // Mark latest as present if end_date is today (the local day, not UTC's)
+  for (const trip of merged) trip.days = tripDays(trip.start_date, trip.end_date);
+
+  // Mark latest as present if end_date is today (the local day, not UTC's),
+  // unless a later stay elsewhere exists: on a travel day both end today.
   const latest = merged[merged.length - 1];
   const today = toYmd(new Date());
-  if (latest.end_date === today) latest.end_date = null;
+  if (latest.end_date === today) {
+    const newest = (await getAllTrips())[0];
+    if (newest?.member_ids?.includes(raw[raw.length - 1].id)) latest.end_date = null;
+  }
 
   return merged;
 }
@@ -873,6 +983,8 @@ export async function insertJourney(title: string): Promise<number> {
     `INSERT INTO journeys (title, sync_id) VALUES (?, ?)`,
     [title, Crypto.randomUUID()],
   );
+  // Without a stop yet, but it can be shared and seen on another phone.
+  localChanged();
   return result.lastInsertRowId;
 }
 
@@ -959,6 +1071,8 @@ export interface JourneySyncTraveller {
   uid?: string | null;
   /** Their chosen face, see JourneyTraveller.avatar. */
   avatar?: string | null;
+  /** See MemberTraveller.renamed (lib/members.ts). */
+  renamed?: boolean;
 }
 
 export interface JourneyForSync {
@@ -1004,7 +1118,7 @@ export async function getAllJourneysForSync(): Promise<JourneyForSync[]> {
       })),
     travellers: travellers
       .filter((t) => t.journey_id === j.id)
-      .map((t) => ({ sync_id: t.sync_id!, name: t.name, sort_order: t.sort_order, uid: t.uid ?? null, avatar: t.avatar ?? null })),
+      .map((t) => ({ sync_id: t.sync_id!, name: t.name, sort_order: t.sort_order, uid: t.uid ?? null, avatar: t.avatar ?? null, ...(t.renamed === 1 && { renamed: true }) })),
     share_code: j.share_code ?? null,
     shared_owner_uid: j.shared_owner_uid ?? null,
     shared_can_edit: j.shared_can_edit === 1,
@@ -1127,21 +1241,20 @@ async function applyJourneyFromCloud(
   const localTravellers = await database.getAllAsync<JourneyTraveller>('SELECT * FROM journey_travellers WHERE journey_id = ?', [journeyId]);
   const remoteTravellerIds = new Set(remote.travellers.map((t) => t.sync_id));
   for (const t of localTravellers) {
-    if (!t.sync_id || !remoteTravellerIds.has(t.sync_id)) {
-      await database.runAsync('DELETE FROM journey_travellers WHERE id = ?', [t.id]);
-    }
+    if (!t.sync_id || !remoteTravellerIds.has(t.sync_id)) await removeTraveller(database, t.id);
   }
   for (const t of remote.travellers) {
     const local = localTravellers.find((x) => x.sync_id === t.sync_id);
     if (local) {
-      await database.runAsync('UPDATE journey_travellers SET name = ?, sort_order = ?, uid = ?, avatar = ? WHERE id = ?', [t.name, t.sort_order, t.uid ?? null, t.avatar ?? null, local.id]);
+      await database.runAsync('UPDATE journey_travellers SET name = ?, sort_order = ?, uid = ?, avatar = ?, renamed = ? WHERE id = ?', [t.name, t.sort_order, t.uid ?? null, t.avatar ?? null, t.renamed ? 1 : 0, local.id]);
     } else {
       await database.runAsync(
-        'INSERT OR IGNORE INTO journey_travellers (journey_id, name, sort_order, sync_id, uid, avatar) VALUES (?, ?, ?, ?, ?, ?)',
-        [journeyId, t.name, t.sort_order, t.sync_id, t.uid ?? null, t.avatar ?? null],
+        'INSERT OR IGNORE INTO journey_travellers (journey_id, name, sort_order, sync_id, uid, avatar, renamed) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [journeyId, t.name, t.sort_order, t.sync_id, t.uid ?? null, t.avatar ?? null, t.renamed ? 1 : 0],
       );
     }
   }
+  await returnDocuments(database, journeyId);
 }
 
 // ─── Trips shared with friends ────────────────────────────────────────────────
@@ -1149,6 +1262,12 @@ async function applyJourneyFromCloud(
 /** Remember the invite code of a trip this phone owns; null once sharing stopped. */
 export async function setJourneyShareCode(journeyId: number, code: string | null): Promise<void> {
   const database = await getDatabase();
+  // Newly shared or no longer shared: nothing of it is in the cloud.
+  await database.runAsync(
+    `UPDATE journey_documents SET cloud_path = NULL
+     WHERE journey_id = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM journeys j WHERE j.id = journey_id AND j.share_code IS NULL))`,
+    [journeyId, code],
+  );
   await database.runAsync('UPDATE journeys SET share_code = ? WHERE id = ?', [code, journeyId]);
 }
 
@@ -1165,9 +1284,29 @@ export async function updateJourneyShareCodeBySyncId(syncId: string, code: strin
   );
 }
 
+/**
+ * Sharing stopped. The documents' files and records went with it, so they no
+ * longer count as being in the cloud: shared again, the pull would otherwise
+ * miss them there and drop the only copy.
+ */
 export async function clearJourneyShareCodeBySyncId(syncId: string): Promise<void> {
   const database = await getDatabase();
+  await database.runAsync('UPDATE journey_documents SET cloud_path = NULL WHERE journey_id IN (SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NULL)', [syncId]);
   await database.runAsync('UPDATE journeys SET share_code = NULL WHERE sync_id = ?', [syncId]);
+}
+
+/**
+ * The documents of trips that were deleted, on another phone or by the
+ * owner: nothing in the app leads to them any more. Returns their file
+ * names, whose files the caller removes, like `forgetFollowedJourney`.
+ */
+export async function forgetDocumentsOfDeletedJourneys(): Promise<string[]> {
+  const database = await getDatabase();
+  const rows = await database.getAllAsync<{ id: number; file_name: string }>(
+    'SELECT d.id, d.file_name FROM journey_documents d JOIN journeys j ON j.id = d.journey_id WHERE j.deleted = 1',
+  );
+  for (const row of rows) await database.runAsync('DELETE FROM journey_documents WHERE id = ?', [row.id]);
+  return rows.map((r) => r.file_name);
 }
 
 export async function getJourneyBySyncId(syncId: string): Promise<Journey | null> {
@@ -1224,10 +1363,11 @@ export async function syncJourneyMembers(syncId: string, members: { uid: string;
   let changed = false;
   // A friend who left or was removed is off the trip. Kept as a bare name,
   // they looked as if the removal had not worked. Their documents stay,
-  // just without a name on them, as when a traveller is deleted by hand.
+  // just without a name on them, as when a traveller is deleted by hand,
+  // and are theirs again when they come back.
   for (const t of travellers) {
     if (t.uid && t.uid !== ownerUid && !members.some((m) => m.uid === t.uid)) {
-      await database.runAsync('DELETE FROM journey_travellers WHERE id = ?', [t.id]);
+      await removeTraveller(database, t.id);
       changed = true;
     }
   }
@@ -1235,8 +1375,9 @@ export async function syncJourneyMembers(syncId: string, members: { uid: string;
     const avatar = m.avatar ?? null;
     const byUid = travellers.find((t) => t.uid === m.uid);
     if (byUid) {
-      if (byUid.name !== m.name || (byUid.avatar ?? null) !== avatar) {
-        await database.runAsync('UPDATE journey_travellers SET name = ?, avatar = ? WHERE id = ?', [m.name, avatar, byUid.id]);
+      const name = byUid.renamed === 1 ? byUid.name : m.name;
+      if (byUid.name !== name || (byUid.avatar ?? null) !== avatar) {
+        await database.runAsync('UPDATE journey_travellers SET name = ?, avatar = ? WHERE id = ?', [name, avatar, byUid.id]);
         changed = true;
       }
       continue;
@@ -1253,7 +1394,10 @@ export async function syncJourneyMembers(syncId: string, members: { uid: string;
     }
     changed = true;
   }
-  if (changed) await touchJourney(journey.id);
+  if (changed) {
+    await returnDocuments(database, journey.id);
+    await touchJourney(database, journey.id);
+  }
   return changed;
 }
 
@@ -1269,22 +1413,23 @@ export async function insertJourneyLeg(
   latitude?: number | null,
   longitude?: number | null,
 ): Promise<number> {
-  const database = await getDatabase();
-  // Auto-assign sort_order to end of list
-  const row = await database.getFirstAsync<{ max_order: number | null }>(
-    'SELECT MAX(sort_order) as max_order FROM journey_legs WHERE journey_id = ?',
-    [journeyId],
-  );
-  const nextOrder = (row?.max_order ?? -1) + 1;
-  const result = await database.runAsync(
-    `INSERT INTO journey_legs
-       (journey_id, city, country, country_code, latitude, longitude, start_date, end_date, transport, notes, sort_order, sync_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [journeyId, city, country, countryCode, latitude ?? null, longitude ?? null, startDate, endDate, transport, notes ?? null, nextOrder, Crypto.randomUUID()],
-  );
-  await rechainJourneyLegs(journeyId);
-  await touchJourney(journeyId);
-  return result.lastInsertRowId;
+  return inTransaction(async (database) => {
+    // Auto-assign sort_order to end of list
+    const row = await database.getFirstAsync<{ max_order: number | null }>(
+      'SELECT MAX(sort_order) as max_order FROM journey_legs WHERE journey_id = ?',
+      [journeyId],
+    );
+    const nextOrder = (row?.max_order ?? -1) + 1;
+    const result = await database.runAsync(
+      `INSERT INTO journey_legs
+         (journey_id, city, country, country_code, latitude, longitude, start_date, end_date, transport, notes, sort_order, sync_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [journeyId, city, country, countryCode, latitude ?? null, longitude ?? null, startDate, endDate, transport, notes ?? null, nextOrder, Crypto.randomUUID()],
+    );
+    await rechainJourneyLegs(database, journeyId);
+    await touchJourney(database, journeyId);
+    return result.lastInsertRowId;
+  });
 }
 
 export async function updateJourneyLeg(
@@ -1299,23 +1444,24 @@ export async function updateJourneyLeg(
   latitude?: number | null,
   longitude?: number | null,
 ): Promise<void> {
-  const database = await getDatabase();
-  await database.runAsync(
-    `UPDATE journey_legs
-     SET city=?, country=?, country_code=?, latitude=?, longitude=?,
-         start_date=?, end_date=?, transport=?, notes=?
-     WHERE id=?`,
-    [city, country, countryCode, latitude ?? null, longitude ?? null, startDate, endDate, transport, notes ?? null, id],
-  );
-  // Bump parent journey updated_at
-  const leg = await database.getFirstAsync<{ journey_id: number }>(
-    'SELECT journey_id FROM journey_legs WHERE id = ?',
-    [id],
-  );
-  if (leg) {
-    await rechainJourneyLegs(leg.journey_id);
-    await touchJourney(leg.journey_id);
-  }
+  return inTransaction(async (database) => {
+    await database.runAsync(
+      `UPDATE journey_legs
+       SET city=?, country=?, country_code=?, latitude=?, longitude=?,
+           start_date=?, end_date=?, transport=?, notes=?
+       WHERE id=?`,
+      [city, country, countryCode, latitude ?? null, longitude ?? null, startDate, endDate, transport, notes ?? null, id],
+    );
+    // Bump parent journey updated_at
+    const leg = await database.getFirstAsync<{ journey_id: number }>(
+      'SELECT journey_id FROM journey_legs WHERE id = ?',
+      [id],
+    );
+    if (leg) {
+      await rechainJourneyLegs(database, leg.journey_id);
+      await touchJourney(database, leg.journey_id);
+    }
+  });
 }
 
 /**
@@ -1324,8 +1470,7 @@ export async function updateJourneyLeg(
  * behind. `anchor` pins the trip's start; by default the first stop keeps its
  * own start date.
  */
-export async function rechainJourneyLegs(journeyId: number, anchor?: string): Promise<void> {
-  const database = await getDatabase();
+async function rechainJourneyLegs(database: SQLite.SQLiteDatabase, journeyId: number, anchor?: string): Promise<void> {
   const legs = await database.getAllAsync<JourneyLeg>(
     'SELECT * FROM journey_legs WHERE journey_id = ? ORDER BY sort_order ASC, start_date ASC',
     [journeyId],
@@ -1341,37 +1486,47 @@ export async function rechainJourneyLegs(journeyId: number, anchor?: string): Pr
 }
 
 export async function reorderJourneyLegs(journeyId: number, legIds: number[], anchor?: string): Promise<void> {
-  const database = await getDatabase();
-  for (let i = 0; i < legIds.length; i++) {
-    await database.runAsync('UPDATE journey_legs SET sort_order = ? WHERE id = ?', [i, legIds[i]]);
-  }
-  await rechainJourneyLegs(journeyId, anchor);
-  await touchJourney(journeyId);
+  return inTransaction(async (database) => {
+    for (let i = 0; i < legIds.length; i++) {
+      await database.runAsync('UPDATE journey_legs SET sort_order = ? WHERE id = ?', [i, legIds[i]]);
+    }
+    await rechainJourneyLegs(database, journeyId, anchor);
+    await touchJourney(database, journeyId);
+  });
 }
 
 export async function deleteJourneyLeg(id: number): Promise<void> {
-  const database = await getDatabase();
-  const leg = await database.getFirstAsync<{ journey_id: number; sync_id: string | null }>(
-    'SELECT journey_id, sync_id FROM journey_legs WHERE id = ?',
-    [id],
-  );
-  await database.runAsync('DELETE FROM journey_legs WHERE id = ?', [id]);
-  if (leg) {
-    await tombstoneAccommodationsForStops(database, [leg.sync_id]);
-    await rechainJourneyLegs(leg.journey_id);
-    await touchJourney(leg.journey_id);
-  }
+  return inTransaction(async (database) => {
+    const leg = await database.getFirstAsync<{ journey_id: number; sync_id: string | null }>(
+      'SELECT journey_id, sync_id FROM journey_legs WHERE id = ?',
+      [id],
+    );
+    await database.runAsync('DELETE FROM journey_legs WHERE id = ?', [id]);
+    if (leg) {
+      await tombstoneAccommodationsForStops(database, [leg.sync_id]);
+      await rechainJourneyLegs(database, leg.journey_id);
+      await touchJourney(database, leg.journey_id);
+    }
+  });
 }
 
 // ─── Sync Helpers ───
 
-/** sync_id → updated_at of every synced trip, for skipping cloud documents that bring nothing new. */
+/** sync_id → stamp a cloud document has to beat, for every synced trip: for skipping those that bring nothing new. */
 export async function getTripSyncStamps(): Promise<Map<string, string | null>> {
   const database = await getDatabase();
-  const rows = await database.getAllAsync<{ sync_id: string; updated_at: string | null }>(
-    'SELECT sync_id, updated_at FROM trips WHERE sync_id IS NOT NULL',
+  const rows = await database.getAllAsync<{ sync_id: string; updated_at: string | null; extension: string | null }>(
+    'SELECT sync_id, updated_at, extension FROM trips WHERE sync_id IS NOT NULL',
   );
-  return new Map(rows.map((r) => [r.sync_id, r.updated_at]));
+  return new Map(rows.map((r) => {
+    const moved = extensionOf(r);
+    return [r.sync_id, moved ? moved.from : r.updated_at];
+  }));
+}
+
+export async function getTripBySyncId(syncId: string): Promise<Trip | null> {
+  const database = await getDatabase();
+  return database.getFirstAsync<Trip>('SELECT * FROM trips WHERE sync_id = ?', [syncId]);
 }
 
 export async function getAllTripsForSync(): Promise<Trip[]> {
@@ -1400,26 +1555,39 @@ export async function upsertTripFromCloud(trip: {
   const database = await getDatabase();
 
   // Check if we already have this trip by sync_id
-  const existing = await database.getFirstAsync<Trip>(
-    'SELECT * FROM trips WHERE sync_id = ?',
-    [trip.sync_id],
-  );
+  const existing = await getTripBySyncId(trip.sync_id);
 
   if (existing) {
+    const moved = extensionOf(existing);
     // Last-write-wins: only update if cloud is newer. Compared as instants,
     // not as text: the two stamp formats do not sort against each other.
-    if (localIsNewer(existing.updated_at, trip.updated_at)) {
+    if (localIsNewer(moved ? moved.from : existing.updated_at, trip.updated_at)) {
       return; // local is newer or same, skip
     }
+    let extension: string | null = null;
+    if (moved && !trip.deleted && localIsNewer(existing.updated_at, trip.updated_at)) {
+      // Edited elsewhere before tracking moved the last day here: the edit
+      // counts, and so does the new day, unless the edit took days off or
+      // reopened the stay. Keeps its own stamp, so the result is pushed.
+      const end = existing.end_date!;
+      const cut = moved.end !== null && (trip.end_date === null || trip.end_date < moved.end);
+      extension = JSON.stringify({ at: moved.at, from: trip.updated_at, end: trip.end_date });
+      trip = { ...trip, updated_at: moved.at };
+      if (!cut && end >= trip.start_date && (trip.end_date === null || trip.end_date < end)) {
+        trip = { ...trip, end_date: end, days: tripDays(trip.start_date, end) };
+      }
+    }
+    // `updated_at IS`: only the row as it was read. Edited here in the
+    // meantime, the edit stays and goes out with the push.
     if (trip.deleted) {
-      await database.runAsync('DELETE FROM trips WHERE sync_id = ?', [trip.sync_id]);
+      await database.runAsync('DELETE FROM trips WHERE sync_id = ? AND updated_at IS ?', [trip.sync_id, existing.updated_at]);
     } else {
       await database.runAsync(
         `UPDATE trips SET city = ?, country = ?, country_code = ?, latitude = ?, longitude = ?,
-         start_date = ?, end_date = ?, days = ?, updated_at = ?, deleted = 0
-         WHERE sync_id = ?`,
+         start_date = ?, end_date = ?, days = ?, updated_at = ?, extension = ?, deleted = 0
+         WHERE sync_id = ? AND updated_at IS ?`,
         [trip.city, trip.country, trip.country_code, trip.latitude, trip.longitude,
-         trip.start_date, trip.end_date, trip.days, trip.updated_at, trip.sync_id],
+         trip.start_date, trip.end_date, trip.days, trip.updated_at, extension, trip.sync_id, existing.updated_at],
       );
     }
   } else if (!trip.deleted) {
@@ -1434,7 +1602,7 @@ export async function upsertTripFromCloud(trip: {
     const adopted = trip.local_id && (await isFromThisInstall(trip.install_id))
       ? await database.runAsync(
           `UPDATE trips SET sync_id = ?, city = ?, country = ?, country_code = ?, latitude = ?, longitude = ?,
-             start_date = ?, end_date = ?, days = ?, updated_at = ?, deleted = 0
+             start_date = ?, end_date = ?, days = ?, updated_at = ?, extension = NULL, deleted = 0
            WHERE id = ? AND sync_id IS NULL`,
           [trip.sync_id, trip.city, trip.country, trip.country_code, trip.latitude, trip.longitude,
            trip.start_date, trip.end_date, trip.days, trip.updated_at, trip.local_id],
@@ -1488,6 +1656,8 @@ export interface JourneyTraveller {
   uid: string | null;
   /** Their chosen face (DiceBear seed), when they picked one. */
   avatar?: string | null;
+  /** 1 when the owner gave a friend who joined another name than their account has. */
+  renamed?: number;
 }
 
 export interface JourneyDocument {
@@ -1505,6 +1675,8 @@ export interface JourneyDocument {
   /** The account that added it; null for documents added before sharing existed. */
   uploader_uid: string | null;
   updated_at: string | null;
+  /** Set while the person it belongs to is off the trip: without a traveller then, but not for everyone. */
+  former_traveller: string | null;
 }
 
 export async function getJourneyTravellers(journeyId: number): Promise<JourneyTraveller[]> {
@@ -1516,24 +1688,26 @@ export async function getJourneyTravellers(journeyId: number): Promise<JourneyTr
 }
 
 export async function addJourneyTraveller(journeyId: number, name: string): Promise<number> {
-  const database = await getDatabase();
-  const result = await database.runAsync(
-    `INSERT INTO journey_travellers (journey_id, name, sort_order, sync_id)
-     VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM journey_travellers WHERE journey_id = ?), ?)`,
-    [journeyId, name.trim(), journeyId, Crypto.randomUUID()],
-  );
-  await touchJourney(journeyId);
-  return result.lastInsertRowId;
+  return inTransaction(async (database) => {
+    const result = await database.runAsync(
+      `INSERT INTO journey_travellers (journey_id, name, sort_order, sync_id)
+       VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM journey_travellers WHERE journey_id = ?), ?)`,
+      [journeyId, name.trim(), journeyId, Crypto.randomUUID()],
+    );
+    await touchJourney(database, journeyId);
+    return result.lastInsertRowId;
+  });
 }
 
 /**
  * Bump a journey's clock: the sync compares whole journeys, stops and
  * travellers included. On a friend's trip only when they let us plan it;
  * there the edit is marked instead of trusted to the clock, which could
- * make the pull skip the owner's next change for good.
+ * make the pull skip the owner's next change for good. In one transaction
+ * with the edit where a pull could take it back: between the two, the cloud's
+ * version still counts as newer.
  */
-async function touchJourney(journeyId: number): Promise<void> {
-  const database = await getDatabase();
+async function touchJourney(database: SQLite.SQLiteDatabase, journeyId: number): Promise<void> {
   // A friend's trip only when they let us plan it, and then marked as not
   // sent yet: the push hands it to the owner (lib/sync.ts, pushSharedEdits).
   await database.runAsync(
@@ -1565,7 +1739,7 @@ export async function applyMyAvatar(uid: string, avatar: string | null): Promise
   for (const r of rows) {
     await database.runAsync('UPDATE journey_travellers SET avatar = ? WHERE id = ?', [avatar, r.id]);
   }
-  for (const journeyId of new Set(rows.map((r) => r.journey_id))) await touchJourney(journeyId);
+  for (const journeyId of new Set(rows.map((r) => r.journey_id))) await touchJourney(database, journeyId);
 }
 
 export async function ensureSelfTraveller(journeyId: number, uid: string | null = null): Promise<JourneyTraveller[]> {
@@ -1579,7 +1753,7 @@ export async function ensureSelfTraveller(journeyId: number, uid: string | null 
     // sees the owner's name where the owner sees "You".
     if (uid && existing[0].name === 'You' && !existing[0].uid) {
       await database.runAsync('UPDATE journey_travellers SET uid = ? WHERE id = ?', [uid, existing[0].id]);
-      await touchJourney(journeyId);
+      await touchJourney(database, journeyId);
       return getJourneyTravellers(journeyId);
     }
     return existing;
@@ -1588,7 +1762,7 @@ export async function ensureSelfTraveller(journeyId: number, uid: string | null 
     'INSERT INTO journey_travellers (journey_id, name, sort_order, sync_id, uid) VALUES (?, ?, 0, ?, ?)',
     [journeyId, 'You', Crypto.randomUUID(), uid],
   );
-  await touchJourney(journeyId);
+  await touchJourney(database, journeyId);
   return getJourneyTravellers(journeyId);
 }
 
@@ -1604,18 +1778,44 @@ export function travellerLabel(t: JourneyTraveller, uid: string | null, journey:
 }
 
 export async function renameJourneyTraveller(id: number, name: string): Promise<void> {
-  const database = await getDatabase();
-  await database.runAsync('UPDATE journey_travellers SET name = ? WHERE id = ?', [name.trim(), id]);
-  const row = await database.getFirstAsync<{ journey_id: number }>('SELECT journey_id FROM journey_travellers WHERE id = ?', [id]);
-  if (row) await touchJourney(row.journey_id);
+  return inTransaction(async (database) => {
+    await database.runAsync('UPDATE journey_travellers SET name = ?, renamed = CASE WHEN uid IS NULL THEN 0 ELSE 1 END WHERE id = ?', [name.trim(), id]);
+    const row = await database.getFirstAsync<{ journey_id: number }>('SELECT journey_id FROM journey_travellers WHERE id = ?', [id]);
+    if (row) await touchJourney(database, row.journey_id);
+  });
 }
 
 export async function deleteJourneyTraveller(id: number): Promise<void> {
-  const database = await getDatabase();
-  const row = await database.getFirstAsync<{ journey_id: number }>('SELECT journey_id FROM journey_travellers WHERE id = ?', [id]);
-  // Documents keep their file; they just stop being assigned to anyone.
+  return inTransaction(async (database) => {
+    const row = await database.getFirstAsync<{ journey_id: number }>('SELECT journey_id FROM journey_travellers WHERE id = ?', [id]);
+    await removeTraveller(database, id);
+    if (row) await touchJourney(database, row.journey_id);
+  });
+}
+
+/**
+ * A traveller off the trip. Documents keep their file; they just stop being
+ * assigned to anyone. Whose they were is noted: on a shared trip one without
+ * a traveller goes to everyone, and this one must not.
+ */
+async function removeTraveller(database: SQLite.SQLiteDatabase, id: number): Promise<void> {
+  await database.runAsync(
+    `UPDATE journey_documents SET traveller_id = NULL,
+       former_traveller = (SELECT COALESCE(uid, sync_id, CAST(id AS TEXT)) FROM journey_travellers WHERE id = ?)
+     WHERE traveller_id = ?`,
+    [id, id],
+  );
   await database.runAsync('DELETE FROM journey_travellers WHERE id = ?', [id]);
-  if (row) await touchJourney(row.journey_id);
+}
+
+/** Travellers who are on the trip again get the documents that were theirs. */
+async function returnDocuments(database: SQLite.SQLiteDatabase, journeyId: number): Promise<void> {
+  await database.runAsync(
+    `UPDATE journey_documents AS d SET former_traveller = NULL, traveller_id = t.id
+     FROM journey_travellers t
+     WHERE d.journey_id = ? AND t.journey_id = d.journey_id AND d.former_traveller IN (t.uid, t.sync_id)`,
+    [journeyId],
+  );
 }
 
 export async function getJourneyDocuments(journeyId: number): Promise<JourneyDocument[]> {
@@ -1668,6 +1868,12 @@ export async function setJourneyDocumentCloudPath(id: number, cloudPath: string 
   await database.runAsync('UPDATE journey_documents SET cloud_path = ? WHERE id = ?', [cloudPath, id]);
 }
 
+/** Without a traveller here, but its record names an account: theirs, not everyone's. */
+export async function setJourneyDocumentFormerTraveller(id: number, uid: string): Promise<void> {
+  const database = await getDatabase();
+  await database.runAsync('UPDATE journey_documents SET former_traveller = ? WHERE id = ? AND traveller_id IS NULL', [uid, id]);
+}
+
 /**
  * A document that arrived from a shared trip's cloud record: inserted with
  * its downloaded file, or its title, kind and owner brought up to date.
@@ -1690,7 +1896,7 @@ export async function upsertJourneyDocumentFromCloud(input: {
   if (existing) {
     if (existing.updated_at && localIsNewer(existing.updated_at, input.updated_at)) return;
     await database.runAsync(
-      'UPDATE journey_documents SET traveller_id = ?, kind = ?, title = ?, cloud_path = ?, uploader_uid = ?, updated_at = ? WHERE id = ?',
+      'UPDATE journey_documents SET traveller_id = ?, former_traveller = NULL, kind = ?, title = ?, cloud_path = ?, uploader_uid = ?, updated_at = ? WHERE id = ?',
       [input.traveller_id, input.kind, input.title, input.cloud_path, input.uploader_uid, input.updated_at, existing.id],
     );
     return;
@@ -1701,6 +1907,55 @@ export async function upsertJourneyDocumentFromCloud(input: {
     [input.journey_id, input.traveller_id, input.kind, input.title, input.file_name, input.mime, input.sync_id, input.cloud_path, input.uploader_uid, input.updated_at],
   );
 }
+
+// ─── Documents set aside for an account (lib/documentStash.ts) ────────────────
+
+/** A document as it is set aside: no row ids, which are new when the trip comes back. */
+export interface StashedDocument {
+  sync_id: string;
+  journey_sync_id: string;
+  traveller_sync_id: string | null;
+  kind: string;
+  title: string;
+  file_name: string;
+  mime: string | null;
+  created_at: string;
+  uploader_uid: string | null;
+  updated_at: string | null;
+  /** Where it is in the cloud, so that deleting it later deletes it there too. */
+  cloud_path: string | null;
+  /** As in the row; missing in what earlier versions set aside. */
+  former_traveller?: string | null;
+}
+
+/**
+ * The documents the cloud does not bring back by itself: those that were
+ * never uploaded, and all of this account's own trips (a trip pulled from
+ * the cloud does not know that it is shared, so its documents are not
+ * fetched). What friends put on a followed trip comes back with it.
+ */
+export async function getStashableDocuments(): Promise<StashedDocument[]> {
+  const database = await getDatabase();
+  return database.getAllAsync<StashedDocument>(
+    `SELECT d.sync_id, j.sync_id AS journey_sync_id, t.sync_id AS traveller_sync_id, d.kind, d.title, d.file_name, d.mime,
+            d.created_at, d.uploader_uid, d.updated_at, d.cloud_path, d.former_traveller
+     FROM journey_documents d
+     JOIN journeys j ON j.id = d.journey_id
+     LEFT JOIN journey_travellers t ON t.id = d.traveller_id
+     WHERE d.cloud_path IS NULL OR j.shared_owner_uid IS NULL`,
+  );
+}
+
+/** One of them back in its trip. */
+export async function insertStashedDocument(d: StashedDocument, journeyId: number, travellerId: number | null): Promise<void> {
+  const database = await getDatabase();
+  await database.runAsync(
+    `INSERT OR IGNORE INTO journey_documents (journey_id, traveller_id, kind, title, file_name, mime, created_at, sync_id, uploader_uid, updated_at, cloud_path, former_traveller)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [journeyId, travellerId, d.kind, d.title, d.file_name, d.mime, d.created_at, d.sync_id, d.uploader_uid, d.updated_at, d.cloud_path, d.former_traveller ?? null],
+  );
+}
+
 export type { Stats } from './stats';
 
 /**
@@ -1835,6 +2090,15 @@ export async function purgeSyncedTombstones(): Promise<number> {
   }
   return purged;
 }
+
+/** Which account the data on this phone belongs to (lib/localOwner.ts). */
+export const OWNER_KEY = 'owner_uid';
+
+/**
+ * The stay tracking last wrote (`Booked` in lib/tracking.ts). Next to the trips
+ * rather than in AsyncStorage: it names a row, and goes when the rows are wiped.
+ */
+export const BOOKED_KEY = 'tracking_booked';
 
 export async function getMeta(key: string): Promise<string | null> {
   const database = await getDatabase();

@@ -45,21 +45,19 @@ export const EU_EEA_CH_CITIZENS = [
  * Source: https://travel.state.gov/content/travel/en/us-visas/tourism-visit/visa-waiver-program.html
  */
 export const US_VWP_CITIZENS = [
-  // EU + EEA + Switzerland (all covered except CY and BG; RO joined in 2025)
+  // EU + EEA + Switzerland, except CY, BG and RO. Romania was admitted in
+  // January 2025, but that was withdrawn in May, before it took effect.
   'AT', 'BE', 'HR', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR',
   'HU', 'IS', 'IE', 'IT', 'LV', 'LI', 'LT', 'LU', 'MT', 'NL',
-  'NO', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'CH',
+  'NO', 'PL', 'PT', 'SK', 'SI', 'ES', 'SE', 'CH',
   // Plus
   'AD', 'AU', 'BN', 'CL', 'IL', 'JP', 'KR', 'MC', 'NZ', 'QA',
   'SM', 'SG', 'TW', 'GB',
 ] as const;
 
-/** Common "western" passports with broad visa-free access. Useful as a
- *  shorthand for overrides covering Canada, UK, AU, NZ, JP, KR, IL etc. */
-const WESTERN_CITIZENS = [
-  ...EU_EEA_CH_CITIZENS,
-  'GB', 'US', 'CA', 'AU', 'NZ', 'JP', 'KR', 'IL', 'SG',
-] as const;
+/** Emirates lists the days for every passport, the UAE ministries only who needs a visa. */
+const UAE_VISA_SOURCE =
+  'https://www.emirates.com/ae/english/before-you-fly/visa-passport-information/uae-visa-information/';
 
 // ─── Reusable rule templates ───────────────────────────────────────────────
 
@@ -144,9 +142,11 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
       'https://en.wikipedia.org/wiki/Visa_policy_of_Uruguay'),
   },
   PE: {
+    // 183 days a year is the most the law allows. The EU agreement and the
+    // usual entry stamp give 90 in 180, so that is what is counted.
     default: {
-      allowedDays: 183, windowDays: 365, ruleType: 'rolling_window',
-      label: '183 days per year',
+      allowedDays: 90, windowDays: 180, ruleType: 'rolling_window',
+      label: '90/180 rolling window',
       source: 'https://en.wikipedia.org/wiki/Visa_policy_of_Peru',
     },
   },
@@ -199,6 +199,13 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
       { citizens: ['GB'], rule: null }, // CTA
     ],
   },
+  CY: {
+    default: ninetyDaysVisaFree('90 days visa-free',
+      'https://en.wikipedia.org/wiki/Visa_policy_of_Cyprus'),
+    overrides: [
+      { citizens: EU_EEA_CH_CITIZENS, rule: null }, // EU, but not Schengen
+    ],
+  },
   AL: {
     default: ninetyDaysVisaFree('90 days visa-free',
       'https://en.wikipedia.org/wiki/Visa_policy_of_Albania'),
@@ -235,6 +242,14 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
       label: '90/180 rolling window',
       source: 'https://en.wikipedia.org/wiki/Visa_policy_of_Turkey',
     },
+    overrides: [
+      // The dataset lists 30 days, the Turkish foreign ministry 90 in 180.
+      { citizens: ['LV'], rule: {
+        allowedDays: 90, windowDays: 180, ruleType: 'rolling_window',
+        label: '90/180 rolling window',
+        source: 'https://www.mfa.gov.tr/visa-information-for-foreigners.en.mfa',
+      }},
+    ],
   },
   GE: {
     default: {
@@ -328,6 +343,9 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
       label: '90 days (ETA)',
       source: 'https://en.wikipedia.org/wiki/Visa_policy_of_Australia',
     },
+    overrides: [
+      { citizens: ['NZ'], rule: null }, // Trans-Tasman Travel Arrangement
+    ],
   },
   NZ: {
     default: {
@@ -335,15 +353,40 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
       label: '90 days (NZeTA)',
       source: 'https://en.wikipedia.org/wiki/Visa_policy_of_New_Zealand',
     },
+    overrides: [
+      { citizens: ['AU'], rule: null }, // Trans-Tasman Travel Arrangement
+    ],
   },
 
   // ─── Middle East ─────────────────────────────────────────────────────────
   AE: {
+    // An assumption: 30 days are counted per entry, no current source
+    // gives a total. Malaysia's consulate in Dubai says a new visa only comes
+    // once the first 30 days are over, so an early return may not start at zero.
+    fewerDaysPerStay: true,
     default: {
       allowedDays: 90, windowDays: 180, ruleType: 'rolling_window',
       label: '90/180 rolling window',
       source: 'https://en.wikipedia.org/wiki/Visa_policy_of_the_United_Arab_Emirates',
     },
+    overrides: [
+      // Gulf citizens need neither a visa nor a permit nor a sponsor (u.ae).
+      { citizens: ['BH', 'KW', 'OM', 'QA', 'SA'], rule: null },
+      // The dataset is behind: it still lists the 30 days these passports used
+      // to get, and an e-visa for EC, FJ and GY, which are exempt by now.
+      { citizens: ['AU', 'CN', 'GB', 'JP', 'NZ', 'SG', 'US', 'EC', 'FJ', 'GY'], rule: {
+        allowedDays: 90, windowDays: 180, ruleType: 'rolling_window',
+        label: '90/180 rolling window',
+        source: UAE_VISA_SOURCE, lastVerified: '2026-12-28',
+      }},
+      // Mexico has an agreement of its own: 180 days in total within six months,
+      // so a second entry does not start at zero.
+      { citizens: ['MX'], rule: {
+        allowedDays: 180, windowDays: 180, ruleType: 'rolling_window',
+        label: '180/180 rolling window',
+        source: UAE_VISA_SOURCE, lastVerified: '2026-12-28',
+      }},
+    ],
   },
   IL: {
     default: ninetyDaysVisaFree('90 days visa-free',
@@ -373,7 +416,14 @@ export const DESTINATION_POLICIES: Record<string, DestinationPolicy> = {
     default: ninetyDaysVisaFree('90 days visa-free',
       'https://en.wikipedia.org/wiki/Visa_policy_of_South_Africa'),
     overrides: [
-      { citizens: WESTERN_CITIZENS, rule: ninetyDaysVisaFree('90 days visa-free') },
+      { citizens: ['CY', 'PL', 'KR'], rule: {
+        allowedDays: 30, windowDays: 0, ruleType: 'visa_free',
+        label: '30 days visa-free',
+        source: 'https://www.dha.gov.za/index.php/immigration-services/exempt-countries',
+      }},
+      // Home Affairs lists 90 days, the dataset only 30.
+      { citizens: ['HU'], rule: ninetyDaysVisaFree('90 days visa-free',
+        'https://www.dha.gov.za/index.php/immigration-services/exempt-countries') },
     ],
   },
 };

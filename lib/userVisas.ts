@@ -207,19 +207,21 @@ export async function upsertUserVisaFromCloud(visa: {
 
   if (existing) {
     if (localIsNewer(existing.updated_at, visa.updated_at)) return;
+    // `updated_at IS`: only the row as it was read. Edited here in the
+    // meantime, the edit stays and goes out with the push.
     if (visa.deleted) {
-      await db.runAsync(`DELETE FROM user_visas WHERE sync_id = ?`, [visa.sync_id]);
+      await db.runAsync(`DELETE FROM user_visas WHERE sync_id = ? AND updated_at IS ?`, [visa.sync_id, existing.updated_at]);
     } else {
       await db.runAsync(
         `UPDATE user_visas SET
            country_code = ?, label = ?, valid_from = ?, valid_to = ?,
            max_days_per_stay = ?, max_days_per_window = ?, window_days = ?,
            entries_allowed = ?, notes = ?, updated_at = ?, deleted = 0
-         WHERE sync_id = ?`,
+         WHERE sync_id = ? AND updated_at IS ?`,
         [
           visa.country_code, visa.label, visa.valid_from, visa.valid_to,
           visa.max_days_per_stay, visa.max_days_per_window, visa.window_days,
-          visa.entries_allowed, visa.notes, visa.updated_at, visa.sync_id,
+          visa.entries_allowed, visa.notes, visa.updated_at, visa.sync_id, existing.updated_at,
         ],
       );
     }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
-import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
@@ -9,6 +9,7 @@ import * as Haptics from 'expo-haptics';
 import { PillRow } from '../../../components/PillRow';
 import { Avatar, avatarPeople, type AvatarPerson } from '../../../components/TravellerAvatars';
 import { Colors } from '../../../constants/colors';
+import { showActionSheet } from '../../../lib/actionSheet';
 import { Typography, FontSize } from '../../../constants/typography';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
 import {
@@ -134,7 +135,7 @@ function DocumentsScreenContent() {
   };
 
   const removeTraveller = (t: JourneyTraveller) => {
-    Alert.alert(tr('documents.removeTitle', { name: t.name }), tr('documents.theirDocsStay'), [
+    Alert.alert(tr('documents.removeTitle', { name: label(t) }), tr('documents.theirDocsStay'), [
       { text: tr('common.cancel'), style: 'cancel' },
       {
         text: tr('common.remove'),
@@ -155,9 +156,9 @@ function DocumentsScreenContent() {
     if (owner) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     const removable = t.id !== self?.id;
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       {
-        title: t.name,
+        title: label(t),
         options: removable ? [tr('documents.rename'), tr('documents.removeFromTrip'), tr('common.cancel')] : [tr('documents.rename'), tr('common.cancel')],
         destructiveButtonIndex: removable ? 1 : undefined,
         cancelButtonIndex: removable ? 2 : 1,
@@ -174,7 +175,7 @@ function DocumentsScreenContent() {
     router.push({ pathname: '/(tabs)/(plans)/document', params: { id: String(d.id) } });
   };
 
-  const isShared = (d: JourneyDocument) => !travellers.some((t) => t.id === d.traveller_id);
+  const isShared = (d: JourneyDocument) => !d.former_traveller && !travellers.some((t) => t.id === d.traveller_id);
 
   // "All": one section per traveller, shared documents last.
   // The same faces as the invite panel, keyed by traveller, for the filter
@@ -193,6 +194,9 @@ function DocumentsScreenContent() {
     }
     const shared = documents.filter(isShared);
     if (shared.length) groups.push({ key: 'shared', title: tr('documents.everyone'), docs: shared, traveller: null });
+    // Whose person is off the trip: on a shared one nobody else has these.
+    const nameless = documents.filter((d) => d.former_traveller);
+    if (nameless.length) groups.push({ key: 'nameless', title: tr('documents.nameless'), docs: nameless, traveller: null });
   }
   const empty = loaded && groups.length === 0;
 
@@ -229,7 +233,7 @@ function DocumentsScreenContent() {
                     <Avatar person={faceOf(g.traveller)!} size={22} />
                   ) : (
                     <View style={[styles.groupAvatar, styles.groupAvatarShared]}>
-                      <Ionicons name="people" size={11} color={Colors.text} />
+                      <Ionicons name={g.key === 'nameless' ? 'document-outline' : 'people'} size={11} color={Colors.text} />
                     </View>
                   )}
                   <Text style={styles.groupTitle}>{g.title}</Text>

@@ -30,7 +30,7 @@ import * as logger from 'firebase-functions/logger';
 import { firstUrl, sourceOfUrl, type ActivityCategory, type ActivitySource } from '../../lib/activityModel';
 import { requireAppAccess, revenueCatKey } from './access';
 import { extractJsonArray, generateFromImage, generateText, geminiKey } from './gemini';
-import { buildLinkImportPrompt, coerceCategory, modelText, sanitize, type LinkImportStop } from './prompts';
+import { buildLinkImportPrompt, coerceCategory, languageOf, modelText, sanitize, type LinkImportStop } from './prompts';
 import { consumeQuota } from './rateLimit';
 
 const TIMEOUT_MS = 8_000;
@@ -232,7 +232,12 @@ function fetchOnce(url: URL, options: FetchOptions, deadline: number): Promise<{
         'Accept-Encoding': 'gzip, deflate, br',
       },
     });
-    const timer = setTimeout(() => req.destroy(new LinkError('timeout')), remaining);
+    const timer = setTimeout(() => {
+      const err = new LinkError('timeout');
+      req.destroy(err);
+      // Destroying a request whose answer has started may report nothing.
+      reject(err);
+    }, remaining);
     req.on('error', (err) => {
       clearTimeout(timer);
       reject(err);
@@ -262,6 +267,10 @@ function fetchOnce(url: URL, options: FetchOptions, deadline: number): Promise<{
         resolve({ res, body: Buffer.concat(chunks) });
       };
       const stream = decoded(res);
+      // pipe() does not tell the decompressor that the connection broke off,
+      // and it would wait for the rest for ever.
+      res.on('aborted', () => finish(new LinkError('aborted')));
+      res.on('error', (err) => finish(err));
       stream.on('data', (chunk: Buffer) => {
         if (done) return;
         if (size + chunk.length > options.maxBytes) {
@@ -583,6 +592,7 @@ export const importActivityLink = onCall(
       { source: post.source, url: sourceUrl, title: post.title, author: post.author, caption: post.caption },
       stops,
       !!image,
+      languageOf(request.data?.language),
     );
     const raw = image
       ? await generateFromImage(geminiKey.value(), prompt, image.base64, image.mimeType)

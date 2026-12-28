@@ -200,7 +200,46 @@
             "type": "string",
             "format": "date",
             "example": "2026-09-12",
-            "description": "Last day, inclusive"
+            "description": "Last day, inclusive. Cannot be in the future."
+          }
+        }
+      },
+      "StayUpdate": {
+        "type": "object",
+        "description": "What to change about a stay; every field is optional.",
+        "required": [],
+        "properties": {
+          "city": {
+            "type": "string",
+            "maxLength": 80,
+            "example": "Chiang Mai"
+          },
+          "country": {
+            "type": "string",
+            "description": "Country name in English; alternative to country_code",
+            "example": "Thailand"
+          },
+          "country_code": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 2,
+            "description": "ISO 3166-1 alpha-2, upper case",
+            "example": "TH"
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date",
+            "example": "2026-09-12",
+            "description": "First day. Cannot be in the future; future travel is a journey."
+          },
+          "end_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "example": "2026-09-12",
+            "description": "Last day, inclusive. Cannot be in the future. Leave out or send null to keep a stay that is still going on open."
           }
         }
       },
@@ -305,7 +344,7 @@
             "type": "string",
             "format": "date",
             "example": "2026-09-12",
-            "description": "Only read on the first stop (today when omitted). Later stops chain."
+            "description": "Only read on the first stop (today where the user is, when omitted). Later stops chain."
           },
           "end_date": {
             "type": "string",
@@ -1902,7 +1941,7 @@
             "type": "string",
             "format": "date",
             "example": "2026-09-12",
-            "description": "The day it was paid"
+            "description": "The day it was paid. Left out on a new expense: today, where the user is."
           },
           "category": {
             "$ref": "#/components/schemas/ExpenseCategory"
@@ -1996,7 +2035,7 @@
             "type": "string",
             "format": "date",
             "example": "2026-09-12",
-            "description": "The day it was paid"
+            "description": "The day it was paid. Left out on a new expense: today, where the user is."
           },
           "category": {
             "$ref": "#/components/schemas/ExpenseCategory"
@@ -2447,46 +2486,13 @@
         ],
         "operationId": "updateTrip",
         "summary": "Correct a stay",
-        "description": "Needs a token that may edit the timeline. Send only what changes: one or both dates, or the place (city with country or country_code). Days are recounted.",
+        "description": "Needs a token that may edit the timeline. Send only what changes: one or both dates, or the place (city with country or country_code). Days are recounted. A stay that is still going on stays open unless you send an end_date, so leave it out when only the start or the place is wrong.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "description": "A past stay to add. Give the country by name or code. Both dates are required: an open stay belongs to the tracker.",
-                "required": [],
-                "properties": {
-                  "city": {
-                    "type": "string",
-                    "maxLength": 80,
-                    "example": "Chiang Mai"
-                  },
-                  "country": {
-                    "type": "string",
-                    "description": "Country name in English; alternative to country_code",
-                    "example": "Thailand"
-                  },
-                  "country_code": {
-                    "type": "string",
-                    "minLength": 2,
-                    "maxLength": 2,
-                    "description": "ISO 3166-1 alpha-2, upper case",
-                    "example": "TH"
-                  },
-                  "start_date": {
-                    "type": "string",
-                    "format": "date",
-                    "example": "2026-09-12",
-                    "description": "First day. Cannot be in the future; future travel is a journey."
-                  },
-                  "end_date": {
-                    "type": "string",
-                    "format": "date",
-                    "example": "2026-09-12",
-                    "description": "Last day, inclusive"
-                  }
-                }
+                "$ref": "#/components/schemas/StayUpdate"
               },
               "example": {
                 "end_date": "2026-06-12"
@@ -5175,7 +5181,7 @@
                     "type": "string",
                     "format": "date",
                     "example": "2026-09-12",
-                    "description": "The day it was paid"
+                    "description": "The day it was paid. Left out on a new expense: today, where the user is."
                   },
                   "category": {
                     "$ref": "#/components/schemas/ExpenseCategory"

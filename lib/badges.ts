@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // ─── Available badges (extend as new GLB models are added to assets/glb/) ────
 
-export type BadgeCountryCode = 'TH' | 'VN' | 'IT' | 'ES' | 'PL' | 'ID' | 'CN';
+export type BadgeCountryCode = 'TH' | 'VN' | 'IT' | 'ES' | 'PL' | 'ID' | 'CN' | 'JP' | 'MX' | 'PT';
 
 export interface BadgeInfo {
   code: BadgeCountryCode;
@@ -18,6 +18,9 @@ export const BADGE_LIBRARY: BadgeInfo[] = [
   { code: 'IT', name: 'Italy',     flag: '🇮🇹' },
   { code: 'ES', name: 'Spain',     flag: '🇪🇸' },
   { code: 'PL', name: 'Poland',    flag: '🇵🇱' },
+  { code: 'PT', name: 'Portugal',  flag: '🇵🇹' },
+  { code: 'JP', name: 'Japan',     flag: '🇯🇵' },
+  { code: 'MX', name: 'Mexico',    flag: '🇲🇽' },
 ];
 
 export function hasBadge(countryCode: string | null | undefined): boolean {

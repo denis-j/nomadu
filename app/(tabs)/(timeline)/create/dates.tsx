@@ -1,16 +1,18 @@
 import { useMemo, useState, useRef } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { systemColor } from '../../../../constants/colors';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { Stack, useLocalSearchParams } from 'expo-router';
+import { Calendar, type DateData } from '../../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { insertTripManual, updateTripGroup, parseDate } from '../../../../lib/database';
 import { cityCoords } from '../../../../lib/geocoding';
 import { getCountryCode } from '../../../../utils/geography';
+import { countDays } from '../../../../lib/days';
 import { showToast } from '../../../../lib/toast';
 import { hasBadge, isBadgeUnlocked, setPendingUnlock } from '../../../../lib/badges';
 import { track } from '../../../../lib/analytics';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../../components/HeaderAction';
 import { FontSize } from '../../../../constants/typography';
 import { Card, SwitchRow } from '../../../../components/visaForm';
@@ -32,7 +34,6 @@ const RANGE_BG = 'rgba(0,0,0,0.08)';
 
 export default function CreateDatesScreen() {
   const { t, countryName } = useTranslation();
-  const parentNav = useNavigation();
   const params = useLocalSearchParams<Params>();
   const { country, city } = params;
   const isEditing = !!params.id;
@@ -50,10 +51,9 @@ export default function CreateDatesScreen() {
   const [noEndDate, setNoEndDate] = useState(initialNoEnd);
   const [pickingEnd, setPickingEnd] = useState(false);
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([fmt(startDate), noEndDate ? null : fmt(endDate)]), { saving });
 
-  const days = noEndDate
-    ? Math.max(1, Math.round((new Date().getTime() - startDate.getTime()) / 86_400_000) + 1)
-    : Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 86_400_000) + 1);
+  const days = Math.max(1, countDays(startDate, noEndDate ? new Date() : endDate));
 
   const handleDayPress = (day: DateData) => {
     const d = parseDate(day.dateString);
@@ -143,7 +143,7 @@ export default function CreateDatesScreen() {
       }
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      parentNav.getParent()?.goBack();
+      close();
       showToast(isEditing ? t('timelineCreate.tripUpdated') : t('timelineCreate.tripAdded'));
     } catch (err) {
       console.error('Failed to save trip:', err);

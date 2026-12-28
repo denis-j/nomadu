@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { ScrollView } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import {
   Card,
@@ -18,13 +17,14 @@ import { insertUserVisa } from '../../../../lib/userVisas';
 import { showToast } from '../../../../lib/toast';
 import { track } from '../../../../lib/analytics';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
+import { FormScrollView } from '../../../../components/FormScrollView';
 import { FormField } from '../../../../components/FormField';
 import { HeaderAction } from '../../../../components/HeaderAction';
 
 /** Step 3 of 3: the dates, and a name if you want one. */
 export default function AddVisaWhenScreen() {
   const { t } = useTranslation();
-  const nav = useNavigation();
   const params = useLocalSearchParams<{
     code: string; name: string; kind: string; days: string;
     window: string; suggestedName?: string;
@@ -40,6 +40,7 @@ export default function AddVisaWhenScreen() {
   const [validTo, setValidTo] = useState(addMonths(todayStr(), 12));
   const [label, setLabel] = useState(params.suggestedName ?? '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([validFrom, validTo, label]), { saving, ownInputOnly: true });
 
   const handleSave = async () => {
     if (saving) return;
@@ -62,7 +63,7 @@ export default function AddVisaWhenScreen() {
       });
       track({ name: 'visa_added' });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      nav.getParent()?.goBack();
+      close();
       showToast(t('visaForm.visaAdded'));
     } catch {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -74,11 +75,7 @@ export default function AddVisaWhenScreen() {
   return (
     <>
       <Stack.Screen options={{ title: t('nav.untilWhenValid'), headerRight: () => <HeaderAction onPress={handleSave} label={t('visaForm.addVisa')} busy={saving} /> }} />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={visaFormStyles.content}
-        keyboardShouldPersistTaps="handled"
-      >
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <VisaSummary
           country={{ name: params.name, code: params.code }}
           ruleSummary={describeStaySummary(stay, t)}
@@ -101,7 +98,7 @@ export default function AddVisaWhenScreen() {
             returnKeyType="done"
           />
         </Card>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

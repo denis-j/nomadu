@@ -69,7 +69,17 @@ const stayInput = {
     country: { type: 'string', description: 'Country name in English; alternative to country_code', example: 'Thailand' },
     country_code: countryCode,
     start_date: { ...date, description: 'First day. Cannot be in the future; future travel is a journey.' },
-    end_date: { ...date, description: 'Last day, inclusive' },
+    end_date: { ...date, description: 'Last day, inclusive. Cannot be in the future.' },
+  },
+};
+
+const stayUpdate = {
+  ...stayInput,
+  description: 'What to change about a stay; every field is optional.',
+  required: [],
+  properties: {
+    ...stayInput.properties,
+    end_date: { ...orNull(date), description: 'Last day, inclusive. Cannot be in the future. Leave out or send null to keep a stay that is still going on open.' },
   },
 };
 
@@ -100,7 +110,7 @@ const stopInput = {
     city: { type: 'string', maxLength: 80, example: 'Hanoi' },
     country: { type: 'string', description: 'Country name in English; alternative to country_code', example: 'Vietnam' },
     country_code: countryCode,
-    start_date: { ...date, description: 'Only read on the first stop (today when omitted). Later stops chain.' },
+    start_date: { ...date, description: 'Only read on the first stop (today where the user is, when omitted). Later stops chain.' },
     end_date: { ...date, description: 'Last day of the stop, inclusive. Alternative to days.' },
     days: { type: 'integer', minimum: 1, maximum: 365, description: 'Length of the stop. Alternative to end_date.', example: 4 },
     transport: { type: 'string', enum: [...TRANSPORTS], default: 'flight' },
@@ -436,7 +446,7 @@ const expenseFields = {
   currency: { type: 'string', pattern: '^[A-Z]{3}$', description: 'ISO 4217, upper case', example: 'EUR' },
   paid_by: { type: ['string', 'null'], description: 'The traveller who paid, by id; null when nobody said' },
   shares: { type: 'array', items: { $ref: '#/components/schemas/ExpenseShare' }, description: 'Who it is split among and how much each; they add up to the amount. Empty: not split, the payer\'s own.' },
-  date: { ...date, description: 'The day it was paid' },
+  date: { ...date, description: 'The day it was paid. Left out on a new expense: today, where the user is.' },
   category: { $ref: '#/components/schemas/ExpenseCategory' },
   notes: text(1000),
   receipt_document_id: { type: ['string', 'null'], description: 'The receipt, as the id of a journey document the user added in the app. Read-only in practice: files are not available through the API.' },
@@ -632,6 +642,7 @@ export function openapi() {
         Citizenship: citizenship,
         Trip: trip,
         StayInput: stayInput,
+        StayUpdate: stayUpdate,
         Stop: stop,
         StopInput: stopInput,
         Journey: journey,
@@ -745,8 +756,8 @@ export function openapi() {
           tags: ['Timeline'],
           operationId: 'updateTrip',
           summary: 'Correct a stay',
-          description: 'Needs a token that may edit the timeline. Send only what changes: one or both dates, or the place (city with country or country_code). Days are recounted.',
-          requestBody: { required: true, content: json({ ...stayInput, required: [] }, { end_date: '2026-06-12' }) },
+          description: 'Needs a token that may edit the timeline. Send only what changes: one or both dates, or the place (city with country or country_code). Days are recounted. A stay that is still going on stays open unless you send an end_date, so leave it out when only the start or the place is wrong.',
+          requestBody: { required: true, content: json({ $ref: '#/components/schemas/StayUpdate' }, { end_date: '2026-06-12' }) },
           responses: {
             200: { description: 'Updated', content: json({ $ref: '#/components/schemas/Trip' }) },
             400: { $ref: '#/components/responses/BadRequest' },

@@ -1,7 +1,10 @@
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
+import cityNames from '../../constants/cityNames.de.json';
+import { findCityCoords, getCountryCode, getCountryName } from '../../utils/geography';
+import type { Language } from './prompts';
 
 /**
- * One set of tips per city, for everyone.
+ * One set of tips per city and language, for everyone.
  *
  * The tips for Lisbon are the same whoever asks, so the first answer is kept
  * in `city_tips/{country_city}` and served from there to every later caller,
@@ -15,17 +18,28 @@ import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 
 export const TTL_DAYS = 90;
 
-/** "Ho Chi Minh City", "Viet Nam" and "ho chi minh city, vietnam" land on the same entry. */
-export function tipsKey(city: string, country: string): string {
+/** Latin letters that do not come apart into a base letter and an accent. */
+const FOLDED: Record<string, string> = {
+  ł: 'l', ø: 'o', đ: 'd', ð: 'd', ħ: 'h', ŧ: 't', ı: 'i', ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th', ə: 'e', ŋ: 'n', ĸ: 'k',
+};
+
+/** Lower case, accents off: what is left of a name when only a-z counts. */
+function fold(s: string): string {
+  return s
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^\x00-\x7F]/g, (letter) => FOLDED[letter] ?? letter);
+}
+
+/** "Ho Chi Minh City" and "ho chi minh city" land on the same entry. English keeps the plain key it always had. */
+export function tipsKey(city: string, country: string, language: Language = 'en'): string {
   const slug = (s: string) =>
-    s
-      .normalize('NFKD')
-      .replace(/[̀-ͯ]/g, '')
-      .toLowerCase()
+    fold(s)
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .slice(0, 60) || 'unknown';
-  return `${slug(country)}__${slug(city)}`;
+  return `${slug(country)}__${slug(city)}${language === 'en' ? '' : `__${language}`}`;
 }
 
 /**
@@ -36,10 +50,29 @@ export function tipsKey(city: string, country: string): string {
  * entry, and whatever the model then wrote was served to everyone asking
  * about Lisbon for 90 days. Latin letters (with accents, "Kraków", "Łódź"),
  * digits, spaces and a little punctuation are all a place name needs, and
- * with only those, different text means a different key.
+ * with only those, different text means a different key. "Latin" is judged by
+ * what the key keeps, not by the script: small capitals and phonetic letters
+ * are Latin script too, and the key drops them.
  */
 export function isPlainPlaceName(value: string): boolean {
-  return /^[\p{Script=Latin}\p{M}0-9 .,'’()-]{1,80}$/u.test(value.trim());
+  const name = value.trim();
+  return name.length <= 80 && /^[a-z0-9 .,'’()-]+$/.test(fold(name)) && /[a-z]/.test(fold(name));
+}
+
+/**
+ * The city as our own list has it, or null when it is not in there. Shared
+ * tips are asked for and stored under these names only, so no caller's text
+ * ends up in the answer everyone gets. "Wien" and "New York" are found by our
+ * own table of names, but not by the aliases of the list: those also call
+ * York in Nebraska "New York", and a wrong guess would be everybody's.
+ */
+export function knownCity(city: string, country: string): { city: string; country: string } | null {
+  const code = getCountryCode(country);
+  const found = findCityCoords(city, code);
+  const name = getCountryName(code);
+  if (!found || !name) return null;
+  const others = (cityNames as Record<string, Record<string, string[]> | undefined>)[code]?.[found.name] ?? [];
+  return [found.name, ...others].some((n) => fold(n) === fold(city.trim())) ? { city: found.name, country: name } : null;
 }
 
 export interface CachedTips {
@@ -50,17 +83,18 @@ export interface CachedTips {
 
 /**
  * The tips for a city: from the cache when it has them and they are not
- * stale, otherwise from `generate`, which runs at most once per city per
- * `TTL_DAYS`. `generate` is where the quota is spent, so a cache hit is free
+ * stale, otherwise from `generate`, which runs at most once per city and
+ * language per `TTL_DAYS`. `generate` is where the quota is spent, so a cache hit is free
  * for the caller.
  */
 export async function cachedCityTips(
   city: string,
   country: string,
   generate: () => Promise<string>,
+  language: Language = 'en',
   now: Date = new Date(),
 ): Promise<CachedTips> {
-  const ref = getFirestore().collection('city_tips').doc(tipsKey(city, country));
+  const ref = getFirestore().collection('city_tips').doc(tipsKey(city, country, language));
   const snap = await ref.get();
   const data = snap.exists ? snap.data() : undefined;
   const expires = data?.expiresAt instanceof Timestamp ? data.expiresAt.toDate() : null;
@@ -74,6 +108,7 @@ export async function cachedCityTips(
   await ref.set({
     city,
     country,
+    language,
     tips,
     createdAt: Timestamp.fromDate(now),
     // Set a Firestore TTL policy on this field (collection `city_tips`,

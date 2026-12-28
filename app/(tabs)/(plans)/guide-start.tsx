@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { Stack, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { Calendar, type DateData } from '../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { Card, SectionLabel } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
@@ -10,6 +10,7 @@ import { guideById, guideDays } from '../../../constants/guides';
 import { parseDate } from '../../../lib/database';
 import { createTripFromGuide } from '../../../lib/guides';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { appLocale } from '../../../lib/i18n/locale';
 
@@ -29,6 +30,7 @@ const RANGE_BG = 'rgba(0,0,0,0.08)';
 export default function GuideStartScreen() {
   const { t, countryName } = useTranslation();
   const router = useRouter();
+  const navigation = useNavigation();
   const { id } = useLocalSearchParams<{ id: string }>();
   const guide = guideById(id);
 
@@ -36,6 +38,7 @@ export default function GuideStartScreen() {
   tomorrow.setDate(tomorrow.getDate() + 1);
   const [start, setStart] = useState(tomorrow);
   const [busy, setBusy] = useState(false);
+  useDiscardGuard(useChanged([fmt(start)]), { saving: busy });
 
   const days = guide ? guideDays(guide) : 0;
   const end = useMemo(() => {
@@ -68,7 +71,8 @@ export default function GuideStartScreen() {
     try {
       const journeyId = await createTripFromGuide(guide, start);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      router.replace(`/(tabs)/(plans)/${journeyId}` as any);
+      // Swiped away while saving, it would take the place of the page below.
+      if (navigation.isFocused()) router.replace(`/(tabs)/(plans)/${journeyId}` as any);
     } catch (err) {
       console.error('Failed to create trip from guide:', err);
       setBusy(false);

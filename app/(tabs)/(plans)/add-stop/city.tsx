@@ -5,6 +5,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { getCitiesByCountryPaginated, searchCitiesByCountry } from '../../../../utils/geography';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useDiscardGuard } from '../../../../hooks/useDiscardGuard';
 import { FontSize } from '../../../../constants/typography';
 
 type Params = {
@@ -21,10 +22,11 @@ type Params = {
 };
 
 export default function AddStopCityScreen() {
-  const { t } = useTranslation();
+  const { t, countryName } = useTranslation();
   const router = useRouter();
   const params = useLocalSearchParams<Params>();
   const { country } = params;
+  useDiscardGuard(false);
 
   const [cities, setCities] = useState<string[]>([]);
   const [page, setPage] = useState(1);
@@ -103,7 +105,7 @@ export default function AddStopCityScreen() {
     <>
       <Stack.Screen
         options={{
-          title: country,
+          title: countryName(country),
           headerSearchBarOptions: {
             placeholder: t('timelineCreate.searchCities'),
             onChangeText: (e: any) => handleSearch(e.nativeEvent.text),
@@ -142,11 +144,11 @@ export default function AddStopCityScreen() {
         {!isSearching && displayed.length === 0 && (
           <Text style={styles.empty}>{t('timelineCreate.noCitiesFound')}</Text>
         )}
-        {/* The city list is not exhaustive, so a search that finds nothing
-            lets the user continue with the name as typed. The country is
-            already known, and the save step geocodes the name and stores
-            no coordinates when that fails. */}
-        {!isSearching && trimmedQuery !== '' && displayed.length === 0 && (
+        {/* The city list is not exhaustive, so a search always lets the user
+            continue with the name as typed, unless that name is in the list.
+            The country is already known, and the save step geocodes the name
+            and stores no coordinates when that fails. */}
+        {!isSearching && trimmedQuery !== '' && !displayed.some((name) => name.toLowerCase() === trimmedQuery.toLowerCase()) && (
           <Pressable
             style={({ pressed }) => [styles.item, styles.customItem, pressed && styles.itemPressed]}
             onPress={() => pickCity(trimmedQuery)}

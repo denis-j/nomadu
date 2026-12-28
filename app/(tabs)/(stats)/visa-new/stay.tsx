@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import {
@@ -15,6 +15,8 @@ import { getRuleForCitizen } from '../../../../constants/visaRules';
 import { Colors } from '../../../../constants/colors';
 import { Typography } from '../../../../constants/typography';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useDiscardGuard } from '../../../../hooks/useDiscardGuard';
+import { FormScrollView } from '../../../../components/FormScrollView';
 import { HeaderAction } from '../../../../components/HeaderAction';
 
 /**
@@ -68,6 +70,7 @@ export default function AddVisaStayScreen() {
   // looking exactly like a statement about their visa.
   const [choice, setChoice] = useState<StayChoice | null>(null);
   const [touched, setTouched] = useState(false);
+  useDiscardGuard(touched && !(choice && suggestion && stayEquals(choice, suggestion.choice)));
   useEffect(() => {
     if (suggestion && !touched) setChoice(suggestion.choice);
   }, [suggestion, touched]);
@@ -95,11 +98,7 @@ export default function AddVisaStayScreen() {
   return (
     <>
       <Stack.Screen options={{ title: t('nav.howLongStay'), headerRight: () => <HeaderAction onPress={goNext} label={t('common.continue')} next dim={!choice} /> }} />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={visaFormStyles.content}
-        keyboardShouldPersistTaps="handled"
-      >
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <StayPicker
           suggestion={suggestion}
           countryName={params.name}
@@ -113,7 +112,7 @@ export default function AddVisaStayScreen() {
         <Text style={styles.echo}>
             {choice ? describeStay(choice, t) : t('visaForm.pickHowLong')}
         </Text>
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

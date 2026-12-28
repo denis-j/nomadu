@@ -1,10 +1,11 @@
-import { ActionSheetIOS, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
 import { Trip, parseDate } from '../lib/database';
+import { showActionSheet } from '../lib/actionSheet';
 import { countryCodeToFlag } from '../lib/geocoding';
 import { Flag } from './Flag';
 import { DaysBadge, listCardStyles } from './ListCard';
@@ -46,7 +47,7 @@ export function TripCard({ trip, daysOverride, hasOverlap, compact, onDelete, on
 
   const handleLongPress = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       {
         title: `${emojiFlag} ${trip.city}`,
         options: [t('common.edit'), t('comp.open'), t('common.delete'), t('common.cancel')],

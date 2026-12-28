@@ -24,6 +24,7 @@ import { calculateAllTaxStatuses } from '../../lib/taxCalculations';
 import { statsFromTrips } from '../../lib/stats';
 import { availableYearsFromTrips } from '../../lib/yearFilter';
 import { chainDates, countDays, fromYmd, toYmd } from '../../lib/days';
+import { isValidYmd } from '../../lib/accommodationModel';
 import type { Trip } from '../../lib/database';
 import type { UserVisa } from '../../lib/userVisas';
 import { findCityCoords, getCountryCode, getCountryName } from '../../utils/geography';
@@ -39,6 +40,7 @@ import { tombstoneActivitiesForJourney, handleActivityRoute } from './activities
 import { tombstoneExpensesForJourney, handleExpenseRoute } from './expenses';
 import { ApiError, send, type Caller } from './api';
 import { TRANSPORTS, docsHtml, openapi } from './openapi';
+import { todayAt, userToday } from './userToday';
 
 const REGION = 'us-central1';
 const TOKENS = 'agent_tokens';
@@ -178,7 +180,16 @@ function requireTimelineWrite(caller: Caller): void {
 
 // ── Data ──
 
-async function loadTrips(uid: string): Promise<Trip[]> {
+/**
+ * The length of a stay. The phone stores it when it writes the stay and not
+ * again while it goes on, so an open one is counted up to the user's today.
+ */
+function stayDays(x: FirebaseFirestore.DocumentData, today: Date): number {
+  return x.end_date ? Number(x.days ?? 1) : Math.max(1, countDays(fromYmd(String(x.start_date)), today));
+}
+
+/** `today` is the user's, for the days of an open stay; only needed where they are read. */
+async function loadTrips(uid: string, today: Date = userToday(null)): Promise<Trip[]> {
   const snap = await getFirestore().collection(`users/${uid}/trips`).get();
   const trips: Trip[] = [];
   for (const d of snap.docs) {
@@ -193,7 +204,7 @@ async function loadTrips(uid: string): Promise<Trip[]> {
       longitude: x.longitude ?? null,
       start_date: String(x.start_date),
       end_date: x.end_date ?? null,
-      days: Number(x.days ?? 1),
+      days: stayDays(x, today),
       sync_id: d.id,
       updated_at: null,
       deleted: 0,
@@ -239,26 +250,6 @@ async function loadProfile(uid: string) {
     hasFixedResidence: typeof x.hasFixedResidence === 'boolean' ? x.hasFixedResidence : null,
     timezone: typeof x.timezone === 'string' ? x.timezone : null,
   };
-}
-
-/**
- * The user's today, as a local date on this server. The day counts all work
- * on calendar days, and the server runs in UTC: for someone in Bangkok before
- * 07:00, "today" was yesterday, so an ongoing stay was a day short and a stay
- * starting today counted as the future. Falls back to UTC for profiles that
- * have not sent a timezone yet.
- */
-export function userToday(timezone: string | null, now: Date = new Date()): Date {
-  try {
-    if (timezone) {
-      const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-      const [y, m, d] = ymd.split('-').map(Number);
-      if (y && m && d) return new Date(y, m - 1, d);
-    }
-  } catch {
-    // Unknown zone name: fall through.
-  }
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
 function journeysCol(uid: string) {
@@ -321,14 +312,12 @@ interface StopInput {
   notes?: string;
 }
 
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
-
 /**
  * Turn the agent's stops into chained legs. Each stop needs either dates or
- * a length in days; the first one's start is the trip's start (today when
+ * a length in days; the first one's start is the trip's start (`today` when
  * omitted). Dates always chain, the way the app's own stops do.
  */
-function buildLegs(input: unknown, existing: any[] = []) {
+function buildLegs(input: unknown, today: string, existing: any[] = []) {
   if (!Array.isArray(input) || input.length === 0) throw new ApiError(400, 'invalid-argument', '"stops" must be a non-empty array.');
   if (input.length > MAX_STOPS) throw new ApiError(400, 'invalid-argument', `At most ${MAX_STOPS} stops.`);
 
@@ -344,10 +333,13 @@ function buildLegs(input: unknown, existing: any[] = []) {
     const transport = typeof raw.transport === 'string' && TRANSPORT_SET.has(raw.transport) ? raw.transport : 'flight';
     const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 500) || null : null;
 
-    let start = typeof raw.start_date === 'string' && YMD.test(raw.start_date) ? raw.start_date : '';
-    let end = typeof raw.end_date === 'string' && YMD.test(raw.end_date) ? raw.end_date : '';
+    for (const field of ['start_date', 'end_date'] as const) {
+      if (raw[field] && !isValidYmd(raw[field])) throw new ApiError(400, 'invalid-argument', `stops[${i}]: ${field} must be a real day as YYYY-MM-DD.`);
+    }
+    let start = raw.start_date || '';
+    let end = raw.end_date || '';
     const days = typeof raw.days === 'number' && raw.days >= 1 ? Math.min(365, Math.floor(raw.days)) : null;
-    if (!start) start = cursor || toYmd(new Date());
+    if (!start) start = cursor || today;
     if (!end) {
       if (!days) throw new ApiError(400, 'invalid-argument', `stops[${i}]: give end_date or days.`);
       const d = new Date(`${start}T12:00:00`);
@@ -386,6 +378,13 @@ function buildLegs(input: unknown, existing: any[] = []) {
   return draft.map((l, i) => ({ ...l, ...dates[i] }));
 }
 
+/** Where a trip without a start date begins: the day it is where the user is staying. Only looked up when needed. */
+async function todayForStops(uid: string, stops: unknown): Promise<string> {
+  if (Array.isArray(stops) && stops[0]?.start_date) return toYmd(userToday(null));
+  const [trips, { timezone }] = await Promise.all([loadTrips(uid), loadProfile(uid)]);
+  return todayAt(trips.reverse(), timezone);
+}
+
 // ── Stays as an agent describes them ──
 
 interface StayInput {
@@ -393,18 +392,18 @@ interface StayInput {
   country?: string;
   country_code?: string;
   start_date?: string;
-  end_date?: string;
+  end_date?: string | null;
 }
 
 function tripsCol(uid: string) {
   return getFirestore().collection(`users/${uid}/trips`);
 }
 
-function publicTrip(id: string, x: FirebaseFirestore.DocumentData) {
+function publicTrip(id: string, x: FirebaseFirestore.DocumentData, today: Date) {
   return {
     id,
     city: x.city, country: x.country, country_code: x.country_code,
-    start_date: x.start_date, end_date: x.end_date ?? null, days: Number(x.days ?? 1),
+    start_date: x.start_date, end_date: x.end_date ?? null, days: stayDays(x, today),
   };
 }
 
@@ -412,9 +411,11 @@ function publicTrip(id: string, x: FirebaseFirestore.DocumentData) {
  * One tracked stay from the agent's words, or the fields it wants to change
  * on an existing one. Unlike planned stops these do not chain: every stay is
  * its own thing with its own two dates, and both are required on a new one
- * so an agent cannot open a stay that the tracker then has to close.
+ * so an agent cannot open a stay that the tracker then has to close. One that
+ * is already open stays open until an end date is sent: an invented one would
+ * stop its days from counting. `today` is the user's, for those days.
  */
-function buildStay(raw: StayInput, existing: FirebaseFirestore.DocumentData | null) {
+function buildStay(raw: StayInput, existing: FirebaseFirestore.DocumentData | null, today: Date) {
   if (!raw || typeof raw !== 'object') throw new ApiError(400, 'invalid-argument', 'Send a JSON body.');
   const out: Record<string, unknown> = {};
 
@@ -432,18 +433,22 @@ function buildStay(raw: StayInput, existing: FirebaseFirestore.DocumentData | nu
   }
 
   const start = typeof raw.start_date === 'string' ? raw.start_date : String(existing?.start_date ?? '');
-  const end = typeof raw.end_date === 'string' ? raw.end_date : (existing?.end_date ?? '');
-  if (!YMD.test(start)) throw new ApiError(400, 'invalid-argument', '"start_date" must be YYYY-MM-DD.');
-  if (!YMD.test(end)) throw new ApiError(400, 'invalid-argument', '"end_date" must be YYYY-MM-DD.');
-  if (end < start) throw new ApiError(400, 'invalid-argument', '"end_date" is before "start_date".');
+  const open = !!existing && !existing.end_date && (raw.end_date === undefined || raw.end_date === null);
+  const end = open ? null : typeof raw.end_date === 'string' ? raw.end_date : (existing?.end_date ?? '');
+  if (!isValidYmd(start)) throw new ApiError(400, 'invalid-argument', '"start_date" must be a real day as YYYY-MM-DD.');
+  if (end !== null && !isValidYmd(end)) throw new ApiError(400, 'invalid-argument', '"end_date" must be a real day as YYYY-MM-DD.');
+  if (end !== null && end < start) throw new ApiError(400, 'invalid-argument', '"end_date" is before "start_date".');
   // Against the latest "today" anywhere (UTC+14): the server runs in UTC,
   // and a stay that begins today in Bangkok is already tomorrow's date there
   // for part of the day.
   const latestToday = toYmd(new Date(Date.now() + 14 * 60 * 60 * 1000));
   if (start > latestToday) throw new ApiError(400, 'invalid-argument', 'A stay cannot start in the future. Plan it as a journey instead.');
+  if (typeof raw.end_date === 'string' && raw.end_date > latestToday) {
+    throw new ApiError(400, 'invalid-argument', 'A stay cannot end in the future. Plan the days ahead as a journey instead.');
+  }
   out.start_date = start;
   out.end_date = end;
-  out.days = countDays(fromYmd(start), fromYmd(end));
+  out.days = Math.max(1, countDays(fromYmd(start), end === null ? today : fromYmd(end)));
   return out;
 }
 
@@ -520,7 +525,8 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
   if (req.method === 'GET' && resource === 'trips' && !id) {
     const from = query(req, 'from');
     const to = query(req, 'to');
-    const trips = (await loadTrips(uid)).filter((t) =>
+    const { timezone } = await loadProfile(uid);
+    const trips = (await loadTrips(uid, userToday(timezone))).filter((t) =>
       (!from || (t.end_date ?? '9999-12-31') >= from) && (!to || t.start_date <= to),
     );
     send(res, 200, {
@@ -539,20 +545,21 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       requireTimelineWrite(caller);
       const docId = randomUUID();
       await col.doc(docId).set({
-        ...buildStay(req.body ?? {}, null),
+        ...buildStay(req.body ?? {}, null, userToday(null)),
         local_id: null,
         updated_at: Timestamp.now(),
         synced_at: FieldValue.serverTimestamp(),
         deleted: false,
         created_by: 'agent',
       });
-      send(res, 201, publicTrip(docId, (await col.doc(docId).get()).data()!));
+      send(res, 201, publicTrip(docId, (await col.doc(docId).get()).data()!, userToday(null)));
       return;
     }
     if (req.method === 'GET' && id) {
       const snap = await col.doc(id).get();
       if (!snap.exists || snap.get('deleted') === true) throw new ApiError(404, 'not-found', 'No such stay.');
-      send(res, 200, publicTrip(id, snap.data()!));
+      const { timezone } = await loadProfile(uid);
+      send(res, 200, publicTrip(id, snap.data()!, userToday(timezone)));
       return;
     }
     if ((req.method === 'PATCH' || req.method === 'PUT') && id) {
@@ -560,8 +567,9 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const ref = col.doc(id);
       const snap = await ref.get();
       if (!snap.exists || snap.get('deleted') === true) throw new ApiError(404, 'not-found', 'No such stay.');
-      await ref.update({ ...buildStay(req.body ?? {}, snap.data()!), updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
-      send(res, 200, publicTrip(id, (await ref.get()).data()!));
+      const today = userToday((await loadProfile(uid)).timezone);
+      await ref.update({ ...buildStay(req.body ?? {}, snap.data()!, today), updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      send(res, 200, publicTrip(id, (await ref.get()).data()!, today));
       return;
     }
     if (req.method === 'DELETE' && id) {
@@ -615,7 +623,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const body = req.body ?? {};
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 80) : '';
       if (!title) throw new ApiError(400, 'invalid-argument', '"title" is required.');
-      const legs = buildLegs(body.stops);
+      const legs = buildLegs(body.stops, await todayForStops(uid, body.stops));
       const docId = randomUUID();
       await col.doc(docId).set({
         title,
@@ -639,7 +647,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const patch: Record<string, unknown> = { updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() };
       if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 80);
       const before = (snap.get('legs') ?? []) as any[];
-      if (body.stops !== undefined) patch.legs = buildLegs(body.stops, before);
+      if (body.stops !== undefined) patch.legs = buildLegs(body.stops, await todayForStops(uid, body.stops), before);
       await ref.update(patch);
       // Plans are keyed by stop id and live in their own collection, so a
       // stop that kept its id (same city and country) keeps its plan and a

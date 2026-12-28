@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { MissingRoute } from '../../../../components/MissingRoute';
 import { Card, SectionLabel } from '../../../../components/visaForm';
@@ -14,6 +14,7 @@ import { getCountryCode } from '../../../../utils/geography';
 import { showToast } from '../../../../lib/toast';
 import { track } from '../../../../lib/analytics';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../../components/HeaderAction';
 
 type Params = {
@@ -34,7 +35,6 @@ type Params = {
  */
 export default function AddStopDetailsScreen() {
   const { t } = useTranslation();
-  const parentNav = useNavigation();
   const params = useLocalSearchParams<Params>();
   const { country, city } = params;
   const isEditing = !!params.legId;
@@ -48,6 +48,7 @@ export default function AddStopDetailsScreen() {
   const [transport, setTransport] = useState<TransportType>((params.transport as TransportType) || 'flight');
   const [notes, setNotes] = useState(params.notes || '');
   const [saving, setSaving] = useState(false);
+  const close = useDiscardGuard(useChanged([transport, notes]), { saving });
 
   // A ref, not the state: two taps in the same frame both still see
   // `saving` as false, and each would add the stop.
@@ -67,7 +68,7 @@ export default function AddStopDetailsScreen() {
         track({ name: 'stop_added' });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      parentNav.getParent()?.goBack();
+      close();
       showToast(isEditing ? t('plans.stopUpdated') : t('addStop.stopAdded'));
     } catch (err) {
       console.error('Failed to save leg:', err);

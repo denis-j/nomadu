@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  ActionSheetIOS,
   Alert,
   LayoutAnimation,
   Platform,
@@ -28,8 +27,9 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { Trip, applyTripRepair, getAllTripsRaw, markTripGroupDeleted, parseDate } from '../../../lib/database';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { planRepair, type RepairPlan } from '../../../lib/tracking';
+import { showActionSheet } from '../../../lib/actionSheet';
 import { showToast } from '../../../lib/toast';
-import { toYmd } from '../../../lib/days';
+import { countDays, eachDay, toYmd } from '../../../lib/days';
 import { countryCodeToFlag } from '../../../lib/geocoding';
 import { Flag } from '../../../components/Flag';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -131,9 +131,22 @@ interface CountryGroupData {
   totalDays: number;
 }
 
+/** Calendar days inside [from, to] covered by these trips: a shared travel day counts once. */
+function daysCovered(trips: Trip[], from: Date, to: Date): number {
+  const days = new Set<string>();
+  for (const trip of trips) {
+    const start = parseDate(trip.start_date);
+    const end = trip.end_date ? parseDate(trip.end_date) : new Date();
+    eachDay(start > from ? start : from, end < to ? end : to, (day) => days.add(day));
+  }
+  return days.size;
+}
+
 /** Groups consecutive same-country trips within a section's sorted data. */
 function groupByCountryRuns(
   sortedData: { trip: Trip; daysInMonth: number }[],
+  monthStart: Date,
+  monthEnd: Date,
 ): (CountryGroupData | { trip: Trip; daysInMonth: number })[] {
   const result: (CountryGroupData | { trip: Trip; daysInMonth: number })[] = [];
   let i = 0;
@@ -146,7 +159,7 @@ function groupByCountryRuns(
     const runLength = j - i;
     if (runLength >= 2) {
       const items = sortedData.slice(i, j);
-      const totalDays = items.reduce((s, d) => s + d.daysInMonth, 0);
+      const totalDays = daysCovered(items.map((d) => d.trip), monthStart, monthEnd);
       result.push({
         countryCode: code,
         country: current.trip.country,
@@ -199,7 +212,7 @@ function CountryGroupCard({
 
   const handleLongPress = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       {
         title: `${emojiFlag} ${countryName(group.country)} · ${t('timeline.stops', { count: group.items.length })}`,
         options: [t('timeline.deleteAllStops'), t('common.cancel')],
@@ -258,7 +271,7 @@ function CountryGroupCard({
             <View style={groupStyles.headerRight}>
               <View style={groupStyles.countChip}>
                 <Text style={groupStyles.countChipText}>
-                  {group.items.length} stops
+                  {t('timeline.stops', { count: group.items.length })}
                 </Text>
               </View>
               <View style={groupStyles.daysBadge}>
@@ -421,6 +434,13 @@ const groupStyles = StyleSheet.create({
 
 interface GapInterval { from: Date; to: Date; days: number }
 
+/** `n` calendar days on. Not 24-hour steps: the day of a clock change is not 24 hours long. */
+function addDays(d: Date, n: number): Date {
+  const next = new Date(d);
+  next.setDate(next.getDate() + n);
+  return next;
+}
+
 function computeGaps(trips: Trip[], monthStart: Date, effectiveEnd: Date): GapInterval[] {
   // Clip each trip to [monthStart, effectiveEnd]
   const intervals = trips
@@ -434,7 +454,7 @@ function computeGaps(trips: Trip[], monthStart: Date, effectiveEnd: Date): GapIn
     .sort((a, b) => a.from.getTime() - b.from.getTime());
 
   if (intervals.length === 0) {
-    const days = Math.floor((effectiveEnd.getTime() - monthStart.getTime()) / 86_400_000) + 1;
+    const days = countDays(monthStart, effectiveEnd);
     return days > 0 ? [{ from: monthStart, to: effectiveEnd, days }] : [];
   }
 
@@ -442,7 +462,7 @@ function computeGaps(trips: Trip[], monthStart: Date, effectiveEnd: Date): GapIn
   const merged: { from: Date; to: Date }[] = [{ ...intervals[0] }];
   for (const curr of intervals.slice(1)) {
     const last = merged[merged.length - 1];
-    if (curr.from.getTime() <= last.to.getTime() + 86_400_000) {
+    if (curr.from <= addDays(last.to, 1)) {
       if (curr.to > last.to) last.to = curr.to;
     } else {
       merged.push({ ...curr });
@@ -451,18 +471,18 @@ function computeGaps(trips: Trip[], monthStart: Date, effectiveEnd: Date): GapIn
 
   const gaps: GapInterval[] = [];
   const addGap = (from: Date, to: Date) => {
-    const days = Math.floor((to.getTime() - from.getTime()) / 86_400_000) + 1;
+    const days = countDays(from, to);
     if (days > 0) gaps.push({ from, to, days });
   };
 
   if (merged[0].from > monthStart)
-    addGap(monthStart, new Date(merged[0].from.getTime() - 86_400_000));
+    addGap(monthStart, addDays(merged[0].from, -1));
 
   for (let i = 0; i < merged.length - 1; i++)
-    addGap(new Date(merged[i].to.getTime() + 86_400_000), new Date(merged[i + 1].from.getTime() - 86_400_000));
+    addGap(addDays(merged[i].to, 1), addDays(merged[i + 1].from, -1));
 
   if (merged[merged.length - 1].to < effectiveEnd)
-    addGap(new Date(merged[merged.length - 1].to.getTime() + 86_400_000), effectiveEnd);
+    addGap(addDays(merged[merged.length - 1].to, 1), effectiveEnd);
 
   return gaps;
 }
@@ -696,37 +716,10 @@ export default function TimelineScreen() {
 
         // Per-trip days clipped to this month
         const dataWithDays = data.map((trip) => {
-          const tripStart = parseDate(trip.start_date);
-          const tripEnd = trip.end_date ? parseDate(trip.end_date) : new Date();
-          const from = tripStart > monthStart ? tripStart : monthStart;
-          const to = tripEnd < monthEnd ? tripEnd : monthEnd;
-          const daysInMonth = from > to ? 0 : Math.floor((to.getTime() - from.getTime()) / 86_400_000) + 1;
-          return { trip, daysInMonth };
+          return { trip, daysInMonth: daysCovered([trip], monthStart, monthEnd) };
         });
 
-        // Compute covered days via merged intervals (travel-day boundaries not double-counted)
-        const clipped = data
-          .map(trip => ({
-            from: parseDate(trip.start_date) > monthStart ? parseDate(trip.start_date) : monthStart,
-            to: (trip.end_date ? parseDate(trip.end_date) : new Date()) < monthEnd
-              ? (trip.end_date ? parseDate(trip.end_date) : new Date())
-              : monthEnd,
-          }))
-          .filter(({ from, to }) => from <= to)
-          .sort((a, b) => a.from.getTime() - b.from.getTime());
-
-        const mergedCoverage: { from: Date; to: Date }[] = [];
-        for (const curr of clipped) {
-          const last = mergedCoverage[mergedCoverage.length - 1];
-          if (last && curr.from.getTime() <= last.to.getTime() + 86_400_000) {
-            if (curr.to > last.to) last.to = curr.to;
-          } else {
-            mergedCoverage.push({ ...curr });
-          }
-        }
-        const coveredDays = mergedCoverage.reduce(
-          (sum, { from, to }) => sum + Math.floor((to.getTime() - from.getTime()) / 86_400_000) + 1, 0
-        );
+        const coveredDays = daysCovered(data, monthStart, monthEnd);
 
         // hasOverlap: same strict condition as overlappingTripIds (travel-day boundaries excluded)
         const hasOverlap = data.some((a, i) =>
@@ -759,7 +752,7 @@ export default function TimelineScreen() {
         let groupIdx = 0;
         let run: typeof sortedTrips = [];
         const flushRun = () => {
-          for (const item of groupByCountryRuns(run)) {
+          for (const item of groupByCountryRuns(run, monthStart, monthEnd)) {
             rows.push({
               ...item,
               key: isCountryGroup(item)

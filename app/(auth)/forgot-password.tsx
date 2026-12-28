@@ -21,6 +21,7 @@ import { Colors } from '../../constants/colors';
 import { Typography } from '../../constants/typography';
 import { resetPassword } from '../../lib/auth';
 import { showToast } from '../../lib/toast';
+import { authErrorText } from '../../lib/i18n/authErrorText';
 import { useTranslation } from '../../contexts/LanguageContext';
 
 const hasGlass = isLiquidGlassAvailable();
@@ -56,8 +57,8 @@ export default function ForgotPasswordScreen() {
     try {
       await resetPassword(email.trim());
       setSent(true);
-    } catch (e: any) {
-      showToast(e.message ?? t('auth.resetFailed'), 'error');
+    } catch (e) {
+      showToast(authErrorText(e, t('auth.resetFailed')), 'error');
     } finally {
       setLoading(false);
     }

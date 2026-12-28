@@ -180,6 +180,8 @@ function RootNavigator() {
         name="library/badges"
         options={{
           title: t('nav.badgeLibrary'),
+          // Else VoiceOver reads the name of the route group, "(tabs)".
+          headerBackTitle: t('tabs.tracking'),
           headerShown: true,
         }}
       />

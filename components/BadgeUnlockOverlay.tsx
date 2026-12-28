@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Modal, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
@@ -7,16 +7,10 @@ import { CloudyButton } from './CloudyButton';
 import { Colors } from '../constants/colors';
 import { Typography, FontSize } from '../constants/typography';
 import { getBadgeInfo, markBadgeUnlocked } from '../lib/badges';
+import { getFirstVisit } from '../lib/database';
+import { formatDay } from '../lib/days';
 import { playCollectSound } from '../lib/sound';
 import { useTranslation } from '../contexts/LanguageContext';
-
-function formatTodayShort(language: string): string {
-  return new Date().toLocaleDateString(language, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 interface BadgeUnlockOverlayProps {
   countryCode: string;
@@ -29,12 +23,15 @@ interface BadgeUnlockOverlayProps {
  * RNScreens form-sheet detent issue when transitioning from the create flow.
  */
 export function BadgeUnlockOverlay({ countryCode, onClose }: BadgeUnlockOverlayProps) {
-  const { t, language, countryName } = useTranslation();
+  const { t, countryName } = useTranslation();
   const info = getBadgeInfo(countryCode);
+  // The same date the badge's own sheet shows later on.
+  const [earnedOn, setEarnedOn] = useState<string | null>(null);
 
   useEffect(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     markBadgeUnlocked(countryCode).catch(() => {});
+    getFirstVisit(countryCode).then(setEarnedOn).catch(() => {});
   }, [countryCode]);
 
   const handleCollect = () => {
@@ -64,7 +61,7 @@ export function BadgeUnlockOverlay({ countryCode, onClose }: BadgeUnlockOverlayP
             <Text style={styles.eyebrow}>{t('badge.reward')}</Text>
             <Text style={styles.title}>{countryName(info.name)}</Text>
             <View style={styles.metaRow}>
-              <Text style={styles.metaText}>{t('badge.earned', { date: formatTodayShort(language) })}</Text>
+              {earnedOn && <Text style={styles.metaText}>{t('badge.earned', { date: formatDay(earnedOn) })}</Text>}
             </View>
           </View>
 

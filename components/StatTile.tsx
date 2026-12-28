@@ -11,6 +11,16 @@ const Shell = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
 /**
+ * Two short words take two lines. On iOS the text shrinks as far as it has
+ * to (React Native ignores `minimumFontScale` there), so one line made
+ * "Auf der Suche" tiny. A long word stays on one, or it would break inside.
+ */
+function linesFor(value: string, unit?: string): number {
+  const words = [value, unit].filter(Boolean).join(' ').split(/\s+/);
+  return words.length > 1 && words.every((w) => w.length <= 9) ? 2 : 1;
+}
+
+/**
  * One fact in a small glass tile: a grey label, a bold value, an optional
  * unit in grey after it. Three of them in a row sit under the title of the
  * stop and trip sheets and the stay page. `onPress` makes the tile a
@@ -46,7 +56,7 @@ export function StatTile({
       <Text style={styles.label}>{label}</Text>
       <View style={styles.valueRow}>
         {icon && <Ionicons name={icon} size={16} color={Colors.text} />}
-        <Text style={styles.value} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+        <Text style={styles.value} numberOfLines={linesFor(value, unit)} adjustsFontSizeToFit minimumFontScale={0.8}>
           {value}
           {unit && <Text style={styles.unit}> {unit}</Text>}
         </Text>

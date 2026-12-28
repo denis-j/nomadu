@@ -96,8 +96,12 @@ export async function getActivity(syncId: string): Promise<LocalActivity | null>
   return row ? fromRow(row) : null;
 }
 
-/** One activity into its row, inserted or replaced whole. */
-async function writeRow(a: Activity, updatedAt: string, followed: boolean, dirty: boolean): Promise<void> {
+/**
+ * One activity into its row, inserted or replaced whole. With `readAt`, the
+ * stamp of the row as it was read (null: there was none), only while it still
+ * has it: edited here in the meantime, the edit stays and goes out with the push.
+ */
+async function writeRow(a: Activity, updatedAt: string, followed: boolean, dirty: boolean, readAt?: string | null): Promise<void> {
   const db = await getDatabase();
   await db.runAsync(
     `INSERT INTO activities
@@ -110,11 +114,13 @@ async function writeRow(a: Activity, updatedAt: string, followed: boolean, dirty
        latitude = excluded.latitude, longitude = excluded.longitude, url = excluded.url, price = excluded.price,
        currency = excluded.currency, notes = excluded.notes, source = excluded.source, source_url = excluded.source_url,
        image_url = excluded.image_url, sort_order = excluded.sort_order, updated_at = excluded.updated_at,
-       deleted = excluded.deleted, followed = excluded.followed, dirty = excluded.dirty`,
+       deleted = excluded.deleted, followed = excluded.followed, dirty = excluded.dirty
+     ${readAt === undefined ? '' : 'WHERE activities.updated_at IS ?'}`,
     [
       a.id, a.journey_id, a.stop_id, a.title, a.category, a.status, a.place, a.address, a.latitude, a.longitude,
       a.url, a.price, a.currency, a.notes, a.source, a.source_url, a.image_url, a.sort_order, updatedAt,
       a.deleted ? 1 : 0, followed ? 1 : 0, dirty ? 1 : 0,
+      ...(readAt === undefined ? [] : [readAt]),
     ],
   );
 }
@@ -200,7 +206,7 @@ export async function upsertActivityFromCloud(remote: Activity): Promise<void> {
   const existing = await getActivity(remote.id);
   if (existing && localIsNewer(existing.updated_at, remote.updated_at)) return;
   if (!existing && remote.deleted) return;
-  await writeRow(remote, remote.updated_at, false, false);
+  await writeRow(remote, remote.updated_at, false, false, existing?.updated_at ?? null);
 }
 
 /**

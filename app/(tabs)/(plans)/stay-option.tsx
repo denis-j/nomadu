@@ -11,6 +11,8 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { useAccommodation } from '../../../hooks/useAccommodations';
 import { removeAccommodationOption, selectAccommodationOption, type LocalAccommodation } from '../../../lib/accommodations';
 import { formatMoney, nightsBetween, optionNightlyPrice } from '../../../lib/accommodationModel';
+import { amountText } from '../../../lib/amounts';
+import { formatAmount } from '../../../lib/expenseModel';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { appLocale } from '../../../lib/i18n/locale';
@@ -109,9 +111,9 @@ export default function StayOptionSheet() {
         </View>
 
         <StatRow style={styles.statsRow}>
-          <StatTile label={t('plans.perNight')} value={nightly !== null && o.currency ? String(nightly) : '—'} unit={nightly !== null && o.currency ? o.currency : undefined} />
-          <StatTile label={`${nights} ${nights === 1 ? t('stayOption.nightSingular') : t('stayOption.nightPlural')}`} value={o.total_price !== null && o.currency ? String(o.total_price) : '—'} unit={o.total_price !== null && o.currency ? o.currency : undefined} />
-          <StatTile label={t('plans.rating')} value={o.rating !== null ? `★ ${o.rating}` : '—'} unit={o.rating !== null && o.rating_scale === 10 ? '/10' : undefined} />
+          <StatTile label={t('plans.perNight')} value={nightly !== null && o.currency ? formatAmount(nightly) : '-'} unit={nightly !== null && o.currency ? o.currency : undefined} />
+          <StatTile label={`${nights} ${nights === 1 ? t('stayOption.nightSingular') : t('stayOption.nightPlural')}`} value={o.total_price !== null && o.currency ? formatAmount(o.total_price) : '-'} unit={o.total_price !== null && o.currency ? o.currency : undefined} />
+          <StatTile label={t('plans.rating')} value={o.rating !== null ? `★ ${amountText(o.rating)}` : '-'} unit={o.rating !== null && o.rating_scale === 10 ? '/10' : undefined} />
         </StatRow>
 
         <View style={styles.section}>
@@ -162,7 +164,7 @@ export default function StayOptionSheet() {
             <DetailRow
               icon="ribbon-outline"
               label={t('plans.yourScore')}
-              value={o.score !== null ? t('stayOption.yourScoreValue', { score: o.score }) : t('stayOption.notScored')}
+              value={o.score !== null ? t('stayOption.yourScoreValue', { score: amountText(o.score) }) : t('stayOption.notScored')}
             />
             {o.last_checked_at ? (
               <>

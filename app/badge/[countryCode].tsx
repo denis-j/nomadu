@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useTranslation } from '../../contexts/LanguageContext';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
@@ -10,15 +10,9 @@ import { MissingRoute } from '../../components/MissingRoute';
 import { Colors } from '../../constants/colors';
 import { Typography, FontSize } from '../../constants/typography';
 import { getBadgeInfo, markBadgeUnlocked } from '../../lib/badges';
+import { getFirstVisit } from '../../lib/database';
+import { formatDay } from '../../lib/days';
 import { playCollectSound } from '../../lib/sound';
-
-function formatTodayShort(language: string): string {
-  return new Date().toLocaleDateString(language, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 /**
  * One badge, built like the app's other sheets: native title, the coin on a
@@ -26,7 +20,7 @@ function formatTodayShort(language: string): string {
  * name centred under it as on a trip's sheet.
  */
 export default function BadgeSheet() {
-  const { t, language, countryName } = useTranslation();
+  const { t, countryName } = useTranslation();
   const router = useRouter();
   const { width } = useWindowDimensions();
   const { countryCode, unlock } = useLocalSearchParams<{ countryCode: string; unlock?: string }>();
@@ -36,6 +30,12 @@ export default function BadgeSheet() {
   // here with it, and the scheme is public, so any link could hand out
   // badges; only development builds honour it.
   const isUnlock = __DEV__ && (unlock === '1' || unlock === 'true');
+
+  // Earned by being there, so the first day of the first stay is the date.
+  const [earnedOn, setEarnedOn] = useState<string | null>(null);
+  useEffect(() => {
+    getFirstVisit(code).then(setEarnedOn).catch(() => setEarnedOn(null));
+  }, [code]);
 
   useEffect(() => {
     if (isUnlock && code) {
@@ -61,7 +61,7 @@ export default function BadgeSheet() {
         <CountryBadge3D countryCode={code} height={width} />
         <View style={styles.header}>
           <Text style={styles.name}>{countryName(info.name)}</Text>
-          <Text style={styles.earned}>{t('badge.earned', { date: formatTodayShort(language) })}</Text>
+          {earnedOn && <Text style={styles.earned}>{t('badge.earned', { date: formatDay(earnedOn) })}</Text>}
         </View>
         {isUnlock && (
           <View style={styles.cta}>

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { Calendar, type DateData } from './Calendar';
 import * as Haptics from 'expo-haptics';
 import { Flag } from './Flag';
 import { FormCard, FormField } from './FormField';
@@ -378,6 +378,8 @@ export function StayPicker({
               pushCustom(v, customPeriodic, customWindow);
             }}
             keyboardType="number-pad"
+            // The pad has no return key; without this there is no button to close it.
+            inputAccessoryViewButtonLabel={t('common.done')}
             placeholder={t('visaForm.daysLabel')}
           />
           <View style={s.customPills}>
@@ -410,6 +412,7 @@ export function StayPicker({
                 pushCustom(customDays, true, v);
               }}
               keyboardType="number-pad"
+              inputAccessoryViewButtonLabel={t('common.done')}
               placeholder={t('visaForm.windowPlaceholder')}
             />
           )}

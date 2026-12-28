@@ -1,8 +1,8 @@
 import { Trip } from './database';
-import { getApplicableRules } from '../constants/visaRules';
+import { EU_EEA_CH_CITIZENS, SCHENGEN_COUNTRIES, getApplicableRules, getRuleForCitizen } from '../constants/visaRules';
 import { countryCodeToFlag } from './geocoding';
 import { getCountryName } from '../utils/geography';
-import { eachDay, toYmd } from './days';
+import { countDays, eachDay, toYmd } from './days';
 import type { EntriesAllowed, UserVisa } from './userVisas';
 
 /**
@@ -41,8 +41,12 @@ export interface VisaStatus {
   isUserVisa?: boolean;
   /** The user_visa row id, set when isUserVisa is true. */
   userVisaId?: number;
+  /** YYYY-MM-DD the user_visa starts to be valid, if applicable. */
+  validFrom?: string;
   /** YYYY-MM-DD expiry from the user_visa, if applicable. */
   validUntil?: string;
+  /** User-visas only: a short-stay visa of one Schengen state, good for all of them. */
+  coversSchengen?: boolean;
   /**
    * Per-stay rules only. Days of the most recent *finished* stay, together
    * with the day the traveller left. Set when `daysUsed` is 0 because the
@@ -149,11 +153,48 @@ function nationalVisaCover(userVisas: UserVisa[]): (countryCode: string, ymd: st
   return (countryCode, ymd) => ranges.some((r) => r.code === countryCode && ymd >= r.from && ymd <= r.to);
 }
 
+const SCHENGEN_MAX_DAYS = 90;
+const SCHENGEN_WINDOW_DAYS = 180;
+
+/**
+ * A short-stay visa (type C) of a Schengen state: 90 days in 180, or fewer.
+ * Whichever state issued it, it is valid in the whole area and its days are
+ * counted there. Without a limit, or with one per stay or per year, the visa
+ * is a national one and only concerns its own country.
+ */
+function isSchengenShortStay(uv: UserVisa): boolean {
+  return (
+    (SCHENGEN_COUNTRIES as readonly string[]).includes(uv.country_code) &&
+    uv.window_days === SCHENGEN_WINDOW_DAYS &&
+    !!uv.max_days_per_window && uv.max_days_per_window <= SCHENGEN_MAX_DAYS
+  );
+}
+
+/**
+ * A single-entry visa for the whole area is spent once its holder has left the
+ * area. Moving on to another member state is not leaving. Nor is a day without
+ * a location: a tracked stay ends with its last fix, so it takes a stay outside
+ * or a long silence. Returns the finished stay, null while the visa is good.
+ */
+function spentSchengenEntry(trips: Trip[], uv: UserVisa, refDate: Date): CurrentStay | null {
+  if (uv.entries_allowed !== 'single') return null;
+  const inArea = new Set<string>(SCHENGEN_COUNTRIES);
+  const asOneCountry = trips.map((t) => (inArea.has(t.country_code) ? { ...t, country_code: 'SCHENGEN' } : t));
+  const spans = buildTravelSpans(asOneCountry, refDate);
+  const stay = getCurrentStay(asOneCountry, 'SCHENGEN', refDate, uv.valid_from, spans);
+  if (!stay.leftOn) return null;
+  const leftOn = parseDate(stay.leftOn);
+  const seenOutside = spans.some((s) => s.code !== 'SCHENGEN' && s.end > leftOn);
+  return seenOutside || daysBetween(leftOn, refDate) > MAX_UNTRACKED_GAP_DAYS ? stay : null;
+}
+
 /** One trip reduced to the country and the days it covers, clamped to today. */
 export interface TravelSpan {
   code: string;
   start: Date;
   end: Date;
+  /** Position in the list of trips: which came first when two cover the same day. */
+  order: number;
 }
 
 /**
@@ -166,38 +207,54 @@ export interface TravelSpan {
  */
 export function buildTravelSpans(trips: Trip[], refDate: Date = today()): TravelSpan[] {
   const spans: TravelSpan[] = [];
-  for (const trip of trips) {
+  for (const [order, trip] of trips.entries()) {
     const start = parseDate(trip.start_date);
     if (start > refDate) continue;
     const rawEnd = trip.end_date ? parseDate(trip.end_date) : refDate;
     const end = rawEnd > refDate ? new Date(refDate) : rawEnd;
     if (end < start) continue;
-    spans.push({ code: trip.country_code, start, end });
+    spans.push({ code: trip.country_code, start, end, order });
   }
   spans.sort((a, b) => a.start.getTime() - b.start.getTime());
   return spans;
 }
 
+/** Did `a` begin before `b`? On the same first day, the one that ended first did. */
+function beganBefore(a: TravelSpan, b: TravelSpan): boolean {
+  if (+a.start !== +b.start) return a.start < b.start;
+  if (+a.end !== +b.end) return a.end < b.end;
+  return a.order < b.order;
+}
+
+/** Did `a` end before `b`? On the same last day, the one that began first did. */
+function endedBefore(a: TravelSpan, b: TravelSpan): boolean {
+  if (+a.end !== +b.end) return a.end < b.end;
+  if (+a.start !== +b.start) return a.start < b.start;
+  return a.order < b.order;
+}
+
 /**
- * Was the traveller in a country other than `countryCode` on any day in
- * [from, to]?
+ * Was the traveller in another country between two trips to the same one?
  *
  * This is what separates a move from Bangkok to Chiang Mai from a visa run to
  * Penang and back: two trips to the same country sitting next to each other on
  * the calendar look identical until you check what covers the day between them.
+ *
+ * On a shared travel day it has to lie between the two. The country the
+ * traveller arrived from, or is leaving for, touches that day as well: counted
+ * as a visa run, it dropped the first night of a stay, and all of it on the
+ * way out.
  */
-function wasAbroadBetween(
-  spans: TravelSpan[],
-  countryCode: string,
-  from: Date,
-  to: Date,
-): boolean {
-  const lo = from < to ? from : to;
-  const hi = from < to ? to : from;
+function wasAbroadBetween(spans: TravelSpan[], earlier: TravelSpan, later: TravelSpan): boolean {
+  const lo = earlier.end < later.start ? earlier.end : later.start;
+  const hi = earlier.end < later.start ? later.start : earlier.end;
+  const daysMissing = daysBetween(earlier.end, later.start) >= 2;
   for (const span of spans) {
     if (span.start > hi) return false; // sorted by start, nothing later overlaps
-    if (span.code === countryCode) continue;
-    if (span.end >= lo) return true;
+    if (span.code === earlier.code || span.end < lo) continue;
+    // Abroad on a day that neither trip covers.
+    if (daysMissing && daysBetween(lo, span.end) >= 1 && daysBetween(span.start, hi) >= 1) return true;
+    if (beganBefore(earlier, span) && endedBefore(span, later)) return true;
   }
   return false;
 }
@@ -263,9 +320,10 @@ export function getCurrentStay(
 
   const floor = notBefore ? parseDate(notBefore) : null;
 
+  const orderOf = new Map(trips.map((t, i) => [t, i]));
   const countryTrips = trips
     .filter((t) => t.country_code === countryCode && parseDate(t.start_date) <= refDate)
-    .sort((a, b) => b.start_date.localeCompare(a.start_date));
+    .sort((a, b) => b.start_date.localeCompare(a.start_date) || orderOf.get(b)! - orderOf.get(a)!);
 
   if (countryTrips.length === 0) return none;
 
@@ -293,6 +351,7 @@ export function getCurrentStay(
   // Tracked unclamped, because whether two trips connect is a fact about the
   // journey, not about when a visa happens to have been issued.
   let earliest = parseDate(newest.start_date);
+  let order = orderOf.get(newest)!;
   addDays(blockStart, blockEnd);
 
   for (let i = 1; i < countryTrips.length; i++) {
@@ -304,7 +363,12 @@ export function getCurrentStay(
     if (daysBetween(tripEnd, earliest) > MAX_UNTRACKED_GAP_DAYS + 1) break;
     // A recorded trip abroad in between: visa run, allowance resets even if
     // they were back the same day.
-    if (wasAbroadBetween(abroad, countryCode, tripEnd, earliest)) break;
+    const tripOrder = orderOf.get(trip)!;
+    if (wasAbroadBetween(
+      abroad,
+      { code: countryCode, start: tripStart, end: tripEnd, order: tripOrder },
+      { code: countryCode, start: earliest, end: blockEnd, order },
+    )) break;
     // Everything from here on lies before the visa was issued.
     if (floor && tripEnd < floor) break;
 
@@ -318,6 +382,7 @@ export function getCurrentStay(
     if (tripEnd > blockEnd) blockEnd = tripEnd;
     if (startOf(trip) < blockStart) blockStart = startOf(trip);
     if (tripStart < earliest) earliest = tripStart;
+    order = tripOrder;
   }
 
   if (uniqueDays.size === 0) return none;
@@ -388,15 +453,34 @@ function buildUserVisaStatus(
   uv: UserVisa,
   refDate: Date,
   travelSpans: TravelSpan[],
+  coversSchengen: boolean,
+  coveredByNationalVisa: (countryCode: string, ymd: string) => boolean,
 ): VisaStatus {
-  const isExpired = uv.valid_to < toYmd(refDate);
+  const ymdToday = toYmd(refDate);
+  const isExpired = uv.valid_to < ymdToday;
+  const spentEntry = coversSchengen ? spentSchengenEntry(trips, uv, refDate) : null;
+  // While it is good it stands in for the area's own rule. Before and after
+  // that it is a card for the country that issued it.
+  const standsForArea = coversSchengen && uv.valid_from <= ymdToday && !isExpired && !spentEntry;
+  const code = standsForArea ? 'SCHENGEN' : uv.country_code;
 
   let daysUsed = 0;
   let daysAllowed = 0;
   let ruleLabel = uv.label;
-  let stay: CurrentStay | null = null;
+  let stay: CurrentStay | null = spentEntry;
 
-  if (uv.max_days_per_window && uv.window_days) {
+  // Also before it starts: the days on the visa it renews are still in the
+  // window when it does.
+  if (coversSchengen && !isExpired && uv.max_days_per_window && uv.window_days) {
+    const daysInArea = (notBefore?: string) => countDaysInRollingWindow(
+      trips, [...SCHENGEN_COUNTRIES], SCHENGEN_WINDOW_DAYS, refDate, notBefore, coveredByNationalVisa,
+    );
+    // Two limits at once: what this visa allows, counted from its first day,
+    // and 90 in 180 for the area, where days on an earlier visa count too.
+    daysAllowed = uv.max_days_per_window;
+    daysUsed = Math.max(daysInArea(uv.valid_from), daysInArea() - (SCHENGEN_MAX_DAYS - daysAllowed));
+    ruleLabel = `${uv.label} · ${daysAllowed}/${uv.window_days}`;
+  } else if (uv.max_days_per_window && uv.window_days) {
     daysUsed = countDaysInRollingWindow(
       trips, [uv.country_code], uv.window_days, refDate, uv.valid_from,
     );
@@ -426,9 +510,9 @@ function buildUserVisaStatus(
       : 'ok';
 
   return {
-    destination: getDestinationName(uv.country_code),
-    destinationCode: uv.country_code,
-    flag: getFlag(uv.country_code),
+    destination: getDestinationName(code),
+    destinationCode: code,
+    flag: getFlag(code),
     ruleLabel,
     ...(uv.max_days_per_window && uv.window_days ? { windowDays: uv.window_days } : {}),
     daysAllowed,
@@ -438,7 +522,9 @@ function buildUserVisaStatus(
     status,
     isUserVisa: true,
     userVisaId: uv.id,
+    validFrom: uv.valid_from,
     validUntil: uv.valid_to,
+    ...(coversSchengen ? { coversSchengen: true } : {}),
     entriesAllowed: uv.entries_allowed,
     ...(singleEntryUsed ? { singleEntryUsed: true } : {}),
     ...(stay && stay.leftOn
@@ -458,8 +544,10 @@ function buildUserVisaStatus(
  * hide the rule that applies once it has run out, otherwise leaving an old
  * visa in the list silently switches off tracking for that country.
  *
- * The Schengen aggregate is left alone either way: a national long-stay visa
- * doesn't formally override the 90/180 short-stay rule for other member states.
+ * A national long-stay visa leaves the Schengen aggregate alone: it doesn't
+ * formally override the 90/180 short-stay rule for other member states. A
+ * short-stay visa of any member state is valid in the whole area, so it does
+ * replace the aggregate.
  */
 export function calculateAllVisaStatuses(
   trips: Trip[],
@@ -475,10 +563,14 @@ export function calculateAllVisaStatuses(
   // Only a visa that is valid today replaces the default rule. One that
   // starts next month used to switch tracking off now: a traveller at day 54
   // of 60 read as 0 of 180 because their DTV begins in October.
+  // EU citizens move freely in the area, there is nothing to count for them.
+  const freeInSchengen = (EU_EEA_CH_CITIZENS as readonly string[]).includes(citizenshipCode);
+  const coversSchengen = (uv: UserVisa) => !freeInSchengen && isSchengenShortStay(uv);
   const supersededCountries = new Set(
     userVisas
       .filter((uv) => !uv.deleted && uv.valid_from <= ymdToday && uv.valid_to >= ymdToday)
-      .map((uv) => uv.country_code),
+      .filter((uv) => !coversSchengen(uv) || !spentSchengenEntry(trips, uv, refDate))
+      .map((uv) => (coversSchengen(uv) ? 'SCHENGEN' : uv.country_code)),
   );
   const coveredByNationalVisa = nationalVisaCover(userVisas);
 
@@ -558,7 +650,7 @@ export function calculateAllVisaStatuses(
   // user can see expiry and refresh from any tab.
   for (const uv of userVisas) {
     if (uv.country_code === citizenshipCode) continue;
-    statuses.push(buildUserVisaStatus(trips, uv, refDate, travelSpans));
+    statuses.push(buildUserVisaStatus(trips, uv, refDate, travelSpans, coversSchengen(uv), coveredByNationalVisa));
   }
 
   // Sort by urgency: expired → exceeded → critical → warning → ok → visa_needed,
@@ -571,4 +663,101 @@ export function calculateAllVisaStatuses(
   });
 
   return statuses;
+}
+
+/**
+ * The status that counts for someone who is in a country today: their own visa
+ * for it first, then the rule for the country or, in a member state, the count
+ * of the Schengen area. A visa that starts later does not count yet.
+ */
+export function visaWhileIn(countryCode: string, statuses: VisaStatus[], refDate: Date = today()): VisaStatus | null {
+  const running = statuses.filter((v) =>
+    visaGroup(v) === 'active' && !(v.validFrom && v.validFrom > toYmd(refDate)));
+  const inSchengen = (SCHENGEN_COUNTRIES as readonly string[]).includes(countryCode);
+  return running.find((v) => v.isUserVisa && v.destinationCode === countryCode)
+    ?? running.find((v) => v.destinationCode === (inSchengen ? 'SCHENGEN' : countryCode))
+    ?? null;
+}
+
+/** What to say about the visa at one planned stop. */
+export interface StopVisa {
+  /**
+   * `needed`: a visa is required and none on file covers the stop.
+   * `exceeds`: the stop is longer than what is allowed or left.
+   * `left`: it fits, `limit` days are left today.
+   * `valid`: the user's own visa covers it and has no day limit.
+   */
+  kind: 'needed' | 'exceeds' | 'left' | 'valid';
+  /** How urgent it is, for the colour. */
+  status: VisaStatus['status'];
+  /** Days planned here; for a stop that is running, the days still ahead. */
+  days: number;
+  /** Days allowed or left. 0 where there is nothing to count. */
+  limit: number;
+  /** The days are those of the Schengen area, not of the one country. */
+  schengen: boolean;
+  /** The user's own visa the answer comes from, when one covers the stop. */
+  own?: VisaStatus;
+}
+
+/**
+ * The visa line of a planned stop, for the stop card and the stop sheet.
+ *
+ * The user's own visa comes first when it covers the stop, then the count
+ * that is running for this passport, then the bare rule for a country never
+ * visited. Null when there is nothing to say.
+ */
+export function visaForStop(
+  stop: { country_code: string | null; start_date: string; end_date: string },
+  statuses: VisaStatus[],
+  citizenshipCode: string | null,
+  refDate: Date = today(),
+): StopVisa | null {
+  const code = stop.country_code;
+  if (!code || !citizenshipCode || code === citizenshipCode) return null;
+
+  const ymdToday = toYmd(refDate);
+  const over = stop.end_date < ymdToday;
+  const running = !over && stop.start_date <= ymdToday;
+  const days = countDays(parseDate(stop.start_date), parseDate(stop.end_date));
+
+  // A visa issued on arrival can start after the planned first day, so a
+  // running stop is measured from today and one that is over by its end.
+  const coveredFrom = over ? stop.end_date : running ? ymdToday : stop.start_date;
+  const own = statuses.filter((v) =>
+    v.isUserVisa && !v.singleEntryUsed &&
+    (v.validFrom ?? '') <= coveredFrom && (v.validUntil ?? '') >= stop.end_date);
+  const inSchengen = (SCHENGEN_COUNTRIES as readonly string[]).includes(code);
+  const ownVisa = own.find((v) => v.destinationCode === code)
+    ?? (inSchengen ? own.find((v) => v.coversSchengen) : undefined);
+  const counted = ownVisa
+    ?? statuses.find((v) => !v.isUserVisa && v.destinationCode === (inSchengen ? 'SCHENGEN' : code));
+  const rule = getRuleForCitizen(citizenshipCode, code);
+  // A national visa of a Schengen country counts that country, not the area.
+  const schengen = inSchengen && (!ownVisa || !!ownVisa.coversSchengen);
+
+  if (counted ? counted.status === 'visa_needed' : rule?.ruleType === 'visa_required') {
+    return over ? null : { kind: 'needed', status: 'visa_needed', days, limit: 0, schengen };
+  }
+  // Travelled on a visa that has run out since: nothing left to say.
+  if (counted?.status === 'expired') return null;
+
+  const base = { days, schengen, ...(ownVisa ? { own: ownVisa } : {}) };
+  const allowed = counted ? counted.daysAllowed : rule?.allowedDays ?? 0;
+  if (allowed === 0) return ownVisa ? { ...base, kind: 'valid', status: 'ok', limit: 0 } : null;
+  if (days > allowed) return { ...base, kind: 'exceeds', status: 'exceeded', limit: allowed };
+  if (!counted) return null;
+
+  // Days already used only matter when they still count then: on a stay that
+  // is running, and in a rolling window until it has moved past today.
+  const windowEnd = new Date(refDate);
+  windowEnd.setDate(windowEnd.getDate() + (counted.windowDays ?? 0));
+  const usedStillCounts = running || (!!counted.windowDays && parseDate(stop.start_date) < windowEnd);
+  const ahead = running ? countDays(refDate, parseDate(stop.end_date)) - 1 : days;
+  if (!over && usedStillCounts && ahead > counted.daysRemaining) {
+    // Until a later stop begins, some of the days may drop out of the window.
+    const status = running ? 'exceeded' : counted.status === 'ok' ? 'warning' : counted.status;
+    return { ...base, kind: 'exceeds', status, days: ahead, limit: counted.daysRemaining };
+  }
+  return { ...base, kind: 'left', status: counted.status, limit: counted.daysRemaining };
 }

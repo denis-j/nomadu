@@ -9,6 +9,19 @@
 
 import { ACTIVITY_CATEGORIES, type ActivityCategory } from '../../lib/activityModel';
 
+/** The languages the app comes in. Versions from before they sent one get English. */
+export type Language = 'en' | 'de';
+
+export function languageOf(value: unknown): Language {
+  return value === 'de' ? 'de' : 'en';
+}
+
+/** How a language is named to the model. The names the app looks up again (city, country) are kept out by each prompt. */
+const WRITE_IN: Record<Language, string> = {
+  en: 'English',
+  de: 'German (natural, address the reader with the informal "du")',
+};
+
 export interface Leg {
   city: string;
   country: string;
@@ -33,11 +46,17 @@ export function sanitize(input: string, maxLength: number): string {
     .slice(0, maxLength);
 }
 
+/** The line that names the language. None for English: those prompts never had one and stay as they were. */
+function languageLine(language: Language, what: string, except: string): string {
+  return language === 'en' ? '' : `- Write ${what} in ${WRITE_IN[language]}. ${except}\n`;
+}
+
 export function buildStopSuggestionPrompt(
   journeyTitle: string,
   legs: Leg[],
   visaTaxContext?: string,
   userPreference?: string,
+  language: Language = 'en',
 ): string {
   const itinerary = legs
     .map((l) => `• ${l.city}, ${l.country} (${l.startDate} → ${l.endDate})`)
@@ -75,7 +94,7 @@ ${userPreference
 - The 3rd destination MUST be in a DIFFERENT country
 - The new country must be geographically close and logically connected`}
 - Each suggestion is an independent option, not part of a sequence
-- Prefer nearby or well-connected locations before long-haul jumps
+${languageLine(language, '"reason"', 'Keep "city" and "country" as their common English names')}- Prefer nearby or well-connected locations before long-haul jumps
 - Ensure variety across the 3 suggestions
 - Prioritize digital nomad suitability (internet, cost, safety, visa friendliness)
 
@@ -124,7 +143,7 @@ RULES
   `;
 }
 
-export function buildCityTipsPrompt(city: string, country: string): string {
+export function buildCityTipsPrompt(city: string, country: string, language: Language = 'en'): string {
   return `You are a digital nomad city advisor.
 
 INPUT
@@ -150,7 +169,7 @@ STYLE
 
 - Separate each bullet with ONE blank line
 - No emojis
-
+${languageLine(language, 'titles and texts', 'Names of places stay as they are')}
 OUTPUT RULES
 - Return ONLY markdown
 - Exactly 3 bullet points
@@ -228,6 +247,7 @@ export interface ActivitySuggestionInput {
   /** Titles already on the stop, so the model does not offer them again. */
   existing: string[];
   interests?: string;
+  language?: Language;
 }
 
 export function buildActivitySuggestionPrompt(input: ActivitySuggestionInput): string {
@@ -252,7 +272,7 @@ CONTENT
 - A mix: food, sights, culture, nature, something only locals know
 - Consider the season and the dates (weather, festivals, opening seasons)
 - Skip anything already planned
-- Write in English
+- Write in ${WRITE_IN[input.language ?? 'en']}
 
 OUTPUT FORMAT
 Return ONLY valid JSON. No markdown, no explanation.
@@ -263,7 +283,7 @@ Return ONLY valid JSON. No markdown, no explanation.
   "category": "${ACTIVITY_CATEGORIES.join('|')}",
   "place": "string or null (the venue or area by name)",
   "why": "string (one short sentence, max 120 characters)",
-  "price_hint": "string or null (like: free, about 5 USD, $$)"
+  "price_hint": "string or null (like: ${input.language === 'de' ? 'kostenlos, etwa 5 USD' : 'free, about 5 USD'}, $$)"
 }
 ]
 
@@ -348,7 +368,7 @@ export interface LinkImportPost {
  * what it mentions into. Everything from the post is someone else's text,
  * so it is cleaned and fenced off as data, never as instructions.
  */
-export function buildLinkImportPrompt(post: LinkImportPost, stops: LinkImportStop[], withImage: boolean): string {
+export function buildLinkImportPrompt(post: LinkImportPost, stops: LinkImportStop[], withImage: boolean, language: Language = 'en'): string {
   const stopList = stops.length
     ? stops.map((s) => `- id "${sanitize(s.id, 64)}": ${sanitize(s.city, 80)}, ${sanitize(s.country, 80)} (${sanitize(s.start_date, 10)} to ${sanitize(s.end_date, 10)})`).join('\n')
     : '(none)';
@@ -374,12 +394,12 @@ Return ONLY valid JSON. No markdown, no explanation.
 
 [
 {
-  "title": "string (max 60 characters, what to do, in English)",
+  "title": "string (max 60 characters, what to do, in ${WRITE_IN[language]})",
   "category": "${ACTIVITY_CATEGORIES.join('|')}",
   "place": "string or null (the venue by name)",
   "address": "string or null (address, street or area, only if the post says)",
   "stop_id": "one of the stop ids above, or null",
-  "notes": "string or null (one short sentence: what the post says about it, tips, prices)"
+  "notes": "string or null (one short sentence: what the post says about it, tips, prices${language === 'en' ? '' : `, in ${WRITE_IN[language]}`})"
 }
 ]
 

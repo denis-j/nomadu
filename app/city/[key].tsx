@@ -1,6 +1,6 @@
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
@@ -26,18 +26,31 @@ export default function CityDetailScreen() {
   // key format: "city::countryCode"
   const [city, countryCode] = (key ?? '').split('::');
 
-  useEffect(() => {
+  // On focus: a visit deleted on the sheet above has to be gone here too, and
+  // with the last one this sheet has nothing left to show.
+  const hadTrips = useRef(false);
+  useFocusEffect(useCallback(() => {
     // A key without "::" (a malformed link) has nothing to look up, and used
     // to leave "Loading..." up for good.
     if (!city || !countryCode) {
       setLoading(false);
       return;
     }
+    let left = false;
     getTripsByCity(city, countryCode)
-      .then(setTrips)
-      .catch(() => setTrips([]))
-      .finally(() => setLoading(false));
-  }, [city, countryCode]);
+      .then((found) => {
+        if (left) return;
+        if (found.length === 0 && hadTrips.current) {
+          router.back();
+          return;
+        }
+        hadTrips.current = found.length > 0;
+        setTrips(found);
+      })
+      .catch(() => { if (!left) setTrips([]); })
+      .finally(() => { if (!left) setLoading(false); });
+    return () => { left = true; };
+  }, [city, countryCode]));
 
   // Deselect map pin when sheet is dismissed
   useEffect(() => {

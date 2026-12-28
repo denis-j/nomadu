@@ -14,6 +14,7 @@
  */
 
 import { invalid, isValidYmd, pickAmount, pickCurrency, pickText } from './accommodationModel';
+import { isWholeCurrency, parseTypedAmount } from './amounts';
 import { appLocale } from './i18n/locale';
 
 // ─── Vocabulary ──────────────────────────────────────────────────────────────
@@ -80,35 +81,54 @@ export type ExpenseFields = Omit<Expense, 'id' | 'journey_id' | 'stop_id' | 'upd
 /** Cents, so sums of shares come out exact. */
 const cents = (n: number) => Math.round(n * 100);
 
+/** Cents in the smallest part an amount is split into: one, or a whole yen. An amount with a fraction keeps cents, so nothing is lost. */
+const unitOf = (total: number, currency?: string | null) => (isWholeCurrency(currency) && total % 100 === 0 ? 100 : 1);
+
 /**
  * The amount split equally among the travellers, to the cent: 10 among
- * three is 3.34, 3.33, 3.33, the odd cents going to the first ones.
+ * three is 3.34, 3.33, 3.33, the odd cents going to the first ones. In a
+ * currency without decimals to the whole unit: 1000 JPY is 334, 333, 333.
  */
-export function equalShares(amount: number, travellerIds: string[]): ExpenseShare[] {
+export function equalShares(amount: number, travellerIds: string[], currency?: string | null): ExpenseShare[] {
   const ids = [...new Set(travellerIds)];
   if (ids.length === 0) return [];
   const total = cents(amount);
-  const base = Math.floor(total / ids.length);
-  let rest = total - base * ids.length;
+  const unit = unitOf(total, currency);
+  const base = Math.floor(total / unit / ids.length);
+  let rest = total / unit - base * ids.length;
   return ids.map((id) => {
     const extra = rest > 0 ? 1 : 0;
     rest -= extra;
-    return { traveller_id: id, amount: (base + extra) / 100 };
+    return { traveller_id: id, amount: ((base + extra) * unit) / 100 };
   });
 }
 
-/** The same split, scaled to a new amount: equal stays equal, a 70/30 stays 70/30. */
-export function rescaleShares(shares: ExpenseShare[], amount: number): ExpenseShare[] {
+/** Split in equal parts, give or take the odd cent (or yen) of rounding? */
+export function isEqualSplit(shares: ExpenseShare[], currency?: string | null): boolean {
+  const parts = shares.map((s) => cents(s.amount));
+  return parts.length < 2 || Math.max(...parts) - Math.min(...parts) <= (isWholeCurrency(currency) ? 100 : 1);
+}
+
+/** The same split, scaled to a new amount: equal stays equal, a 70/30 stays 70/30. `was` is the currency the old shares are in. */
+export function rescaleShares(shares: ExpenseShare[], amount: number, currency?: string | null, was: string | null | undefined = currency): ExpenseShare[] {
   const old = shares.reduce((s, x) => s + cents(x.amount), 0);
-  if (shares.length === 0 || old === 0) return equalShares(amount, shares.map((s) => s.traveller_id));
+  // From the rounded parts of 10 (3.34, 3.33, 3.33) an equal split of 1000 would come out as 334, 333, 333.
+  if (old === 0 || isEqualSplit(shares, was)) return equalShares(amount, shares.map((s) => s.traveller_id), currency);
   const total = cents(amount);
-  const scaled = shares.map((s) => Math.floor((cents(s.amount) * total) / old));
-  let rest = total - scaled.reduce((a, b) => a + b, 0);
+  const unit = unitOf(total, currency);
+  const scaled = shares.map((s) => Math.floor((cents(s.amount) * total) / old / unit));
+  let rest = total / unit - scaled.reduce((a, b) => a + b, 0);
   return shares.map((s, i) => {
     const extra = rest > 0 ? 1 : 0;
     rest -= extra;
-    return { traveller_id: s.traveller_id, amount: (scaled[i] + extra) / 100 };
+    return { traveller_id: s.traveller_id, amount: ((scaled[i] + extra) * unit) / 100 };
   });
+}
+
+/** The split an edit leaves alone: as it is, or scaled when the amount or the currency changed. */
+export function keptShares(existing: Pick<Expense, 'amount' | 'currency' | 'shares'>, amount: number, currency: string): ExpenseShare[] {
+  if (cents(existing.amount) === cents(amount) && existing.currency === currency) return existing.shares;
+  return rescaleShares(existing.shares, amount, currency, existing.currency);
 }
 
 /** This traveller's part of the expense, 0 when they are not in it. */
@@ -151,6 +171,18 @@ export function totals(expenses: Summable[]): { currency: string; total: number 
 }
 
 /**
+ * The same with the currency most entries are in first, for a screen that
+ * leads with one of them: there are no rates, and by the bare number
+ * 500,000 dong would beat 3,000 euros. On a draw the one split more often.
+ */
+export function tripTotals(expenses: Summable[]): { currency: string; total: number }[] {
+  const entries = (currency: string, shared: boolean) =>
+    expenses.filter((e) => !e.deleted && e.currency === currency && (!shared || e.shares.length > 1)).length;
+  const rank = (a: string, b: string) => entries(b, false) - entries(a, false) || entries(b, true) - entries(a, true);
+  return totals(expenses).sort((a, b) => rank(a.currency, b.currency) || b.total - a.total);
+}
+
+/**
  * Per traveller and currency: what they paid, what their part is, and the
  * difference. An expense that is not split counts as the payer's own part.
  */
@@ -181,6 +213,20 @@ export function balances(expenses: Summable[]): Balance[] {
 }
 
 /**
+ * Where one traveller is not even: a balance per currency, in the order of
+ * `tripTotals`. Empty means settled, in every currency. Old splits left
+ * fractions of a yen; less than a whole one is not a debt.
+ */
+export function openBalances(expenses: Summable[], travellerId: string | null): Balance[] {
+  if (!travellerId) return [];
+  const mine = balances(expenses).filter((b) => b.traveller_id === travellerId && toUnit(cents(b.net), b.currency) !== 0);
+  return tripTotals(expenses).flatMap((s) => mine.filter((b) => b.currency === s.currency));
+}
+
+/** Cents rounded to what can be paid in the currency: whole yen, every cent of a euro. */
+const toUnit = (n: number, currency: string) => (isWholeCurrency(currency) ? Math.round(n / 100) * 100 : n);
+
+/**
  * The fewest payments that even everyone out, per currency: the biggest
  * debtor pays the biggest creditor, and so on. Money someone owes to
  * nobody (an expense with shares but no payer) is left where it is.
@@ -202,7 +248,8 @@ export function settleUp(expenses: Summable[]): Transfer[] {
     let j = 0;
     while (i < debtors.length && j < creditors.length) {
       const amount = Math.min(debtors[i].left, creditors[j].left);
-      if (amount > 0) out.push({ from: debtors[i].id, to: creditors[j].id, amount: amount / 100, currency });
+      const payable = toUnit(amount, currency);
+      if (payable > 0) out.push({ from: debtors[i].id, to: creditors[j].id, amount: payable / 100, currency });
       debtors[i].left -= amount;
       creditors[j].left -= amount;
       if (debtors[i].left === 0) i++;
@@ -264,7 +311,7 @@ function pickShares(value: unknown, fallback: ExpenseShare[], amount: number, fi
  *
  * The split is given either as `split_among` (traveller ids, split
  * equally) or as `shares` (ids with amounts that add up). When only the
- * amount changes, the old split is scaled to it. `today` is the date a new
+ * amount or the currency changes, the old split is scaled to it. `today` is the date a new
  * expense gets when none is given.
  */
 export function normalizeExpense(input: unknown, existing: ExpenseFields | null = null, options: { today?: string } = {}): ExpenseFields {
@@ -284,14 +331,12 @@ export function normalizeExpense(input: unknown, existing: ExpenseFields | null 
       if (!Array.isArray(x.split_among) || x.split_among.some((v) => typeof v !== 'string' || !v.trim())) {
         return invalid('split_among', 'split_among must be a list of traveller ids.');
       }
-      shares = equalShares(amount!, (x.split_among as string[]).map((v) => v.trim()));
+      shares = equalShares(amount!, (x.split_among as string[]).map((v) => v.trim()), currency);
     }
   } else {
     const base = existing?.shares ?? [];
     shares = pickShares(x.shares, base, amount!, 'shares');
-    if (x.shares === undefined && existing && cents(existing.amount) !== cents(amount!) && base.length > 0) {
-      shares = rescaleShares(base, amount!);
-    }
+    if (x.shares === undefined && existing) shares = keptShares(existing, amount!, currency!);
   }
 
   const date = x.date === undefined ? existing?.date ?? options.today ?? null : x.date;
@@ -324,18 +369,44 @@ export function stopIdForDate(stops: { id: string | null; start_date: string; en
   return stops.find((s) => s.id && s.start_date <= date && date <= s.end_date)?.id ?? null;
 }
 
+/** What titles say, English and German, whole words (a plural "s" is fine); the first list that knows one wins. */
+const CATEGORY_WORDS: [ExpenseCategory, string[]][] = [
+  ['transport', [
+    'taxi', 'grab', 'uber', 'bolt', 'train', 'bus', 'buses', 'metro', 'subway', 'tram', 'flight', 'ferry', 'fuel', 'petrol', 'parking', 'scooter', 'ride', 'rental car', 'car rental',
+    'taxifahrt', 'zug', 'züge', 'bahn', 'straßenbahn', 'flug', 'flüge', 'fähre', 'tanken', 'benzin', 'sprit', 'parken', 'parkplatz', 'parkhaus', 'parkgebühr', 'roller', 'mietwagen', 'maut', 'fahrt', 'fahrkarte',
+    'zugticket', 'bahnticket', 'busticket', 'flugticket', 'trainticket', 'busfahrt', 'zugfahrt', 'bahnfahrt', 'bootsfahrt', 'bustour',
+  ]],
+  ['stay', [
+    'hotel', 'airbnb', 'hostel', 'room', 'night', 'apartment', 'stay',
+    'hotelzimmer', 'zimmer', 'nacht', 'nächte', 'übernachtung', 'übernachtungen', 'wohnung', 'ferienwohnung', 'unterkunft', 'pension', 'miete', 'campingplatz', 'hotelkosten', 'hotelroom',
+  ]],
+  ['drinks', [
+    'beer', 'wine', 'bar', 'drink', 'cocktail', 'pub', 'coffee', 'café', 'cafe',
+    'bier', 'biere', 'wein', 'getränk', 'getränke', 'kaffee', 'tee', 'kneipe', 'biergarten', 'weinprobe', 'minibar', 'cocktailbar', 'weinbar',
+  ]],
+  ['food', [
+    'dinner', 'lunch', 'breakfast', 'brunch', 'restaurant', 'pizza', 'food', 'burger', 'sushi', 'noodle', 'pho', 'street food', 'snack', 'pasta', 'spaghetti', 'seafood',
+    'essen', 'abendessen', 'mittagessen', 'frühstück', 'businesslunch', 'streetfood', 'nudeln', 'suppe', 'döner', 'imbiss', 'bäckerei', 'eis',
+  ]],
+  ['groceries', [
+    'supermarket', 'groceries', 'market', 'water', '7 eleven', 'seven eleven',
+    'supermarkt', 'lebensmittel', 'einkauf', 'einkäufe', 'markt', 'wasser',
+  ]],
+  ['activity', [
+    'ticket', 'museum', 'tour', 'entry', 'entrance', 'temple', 'park', 'show', 'class', 'dive', 'diving', 'surf', 'surfing', 'massage', 'spa',
+    'eintritt', 'museen', 'führung', 'ausflug', 'ausflüge', 'tempel', 'konzert', 'kino', 'zoo', 'kurs', 'tauchen', 'surfen',
+    'stadtführung', 'stadttour', 'stadtrundfahrt', 'bootstour', 'museumsticket', 'eintrittskarte', 'eintrittskarten', 'nationalpark', 'freizeitpark', 'wasserpark', 'tauchkurs', 'surfkurs', 'kochkurs',
+  ]],
+  ['shopping', [
+    'shop', 'shopping', 'souvenir', 'clothes', 'pharmacy', 'mall',
+    'andenken', 'mitbringsel', 'kleidung', 'schuhe', 'apotheke', 'drogerie',
+  ]],
+];
+
 /** A category from the words of a title: "Taxi to the airport" is transport. The rest is "other". */
 export function guessCategory(title: string): ExpenseCategory {
-  const t = title.toLowerCase();
-  const has = (...words: string[]) => words.some((w) => t.includes(w));
-  if (has('taxi', 'grab', 'uber', 'bolt', 'train', 'bus', 'metro', 'flight', 'ferry', 'fuel', 'petrol', 'parking', 'scooter', 'ride')) return 'transport';
-  if (has('hotel', 'airbnb', 'hostel', 'room', 'night', 'apartment', 'stay')) return 'stay';
-  if (has('beer', 'wine', 'bar', 'drink', 'cocktail', 'pub', 'coffee', 'café', 'cafe')) return 'drinks';
-  if (has('dinner', 'lunch', 'breakfast', 'brunch', 'restaurant', 'pizza', 'food', 'burger', 'sushi', 'noodle', 'pho', 'street food', 'snack')) return 'food';
-  if (has('supermarket', 'groceries', 'market', 'water', '7-eleven', 'seven eleven')) return 'groceries';
-  if (has('ticket', 'museum', 'tour', 'entry', 'entrance', 'temple', 'park', 'show', 'class', 'dive', 'surf', 'massage', 'spa')) return 'activity';
-  if (has('shop', 'souvenir', 'clothes', 'pharmacy', 'mall')) return 'shopping';
-  return 'other';
+  const text = ` ${title.toLowerCase().replace(/[^a-z0-9ß-ÿ]+/g, ' ')} `;
+  return CATEGORY_WORDS.find(([, words]) => words.some((w) => text.includes(` ${w} `) || text.includes(` ${w}s `)))?.[0] ?? 'other';
 }
 
 /** "1,240" or "12.50": an amount without its currency, for a row with the code set apart. */
@@ -371,29 +442,8 @@ const SYMBOLS: Record<string, string> = { '€': 'EUR', '$': 'USD', '£': 'GBP',
 /** Codes recognised in lower case too; any other three letters are a word, not a currency. */
 const KNOWN_CODES = ['EUR', 'USD', 'GBP', 'CHF', 'JPY', 'THB', 'VND', 'IDR', 'MYR', 'SGD', 'KRW', 'AUD', 'NZD', 'CAD', 'MXN', 'BRL', 'ARS', 'CLP', 'COP', 'PEN', 'INR', 'LKR', 'NPR', 'PHP', 'KHR', 'LAK', 'CNY', 'HKD', 'TWD', 'CZK', 'PLN', 'HUF', 'RON', 'TRY', 'GEL', 'AED', 'EGP', 'MAD', 'ZAR', 'KES', 'DKK', 'NOK', 'SEK', 'ISK'];
 
-/**
- * "1.200,50", "1,200.50", "12,50", "12.5", "1200": the number people
- * write, whichever side of the comma they grew up on.
- */
-function parseTypedAmount(raw: string): number | null {
-  const s = raw.replace(/\s/g, '');
-  const dot = s.lastIndexOf('.');
-  const comma = s.lastIndexOf(',');
-  let normalized: string;
-  if (dot >= 0 && comma >= 0) {
-    // Both: the later one is the decimal mark, the other groups thousands.
-    normalized = dot > comma ? s.replace(/,/g, '') : s.replace(/\./g, '').replace(',', '.');
-  } else if (dot >= 0 || comma >= 0) {
-    const sep = dot >= 0 ? '.' : ',';
-    const parts = s.split(sep);
-    // One mark followed by exactly three digits is a thousands group; by one or two, decimals.
-    normalized = parts.length === 2 && parts[1].length !== 3 ? `${parts[0]}.${parts[1]}` : parts.join('');
-  } else {
-    normalized = s;
-  }
-  const n = Number(normalized);
-  return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null;
-}
+/** Written out after the number, where the word means one currency only. */
+const CURRENCY_WORDS: Record<string, string> = { euro: 'EUR', euros: 'EUR', baht: 'THB', yen: 'JPY', dong: 'VND', rupiah: 'IDR', franken: 'CHF' };
 
 export interface QuickEntry {
   title: string;
@@ -402,33 +452,104 @@ export interface QuickEntry {
   currency: string;
 }
 
+/** Digits that are never a price: "14:30", "14.30 Uhr", the 7 of "7-Eleven". */
+const NOT_A_PRICE = /\d{1,2}(?::\d{2}){1,2}(?!\d)|\d{1,2}(?:\.\d{2})?\s?Uhr(?![a-zß-ÿ])|\d+-(?=[a-zß-ÿ])/gi;
+/** "1.200,50", "1 200", "1,00,000", "12.5", "42". */
+const NUMBER = /\d{1,3}([.,\s'’])\d{3}(?:\1\d{3})*(?:[.,]\d{1,2})?(?!\d)|\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d)/g;
+/** After a number that counts something: "3 nights", "2x", "10%", "0,5 l". */
+const COUNTS = /^\s*(?:%|(?:mal|nights?|nächten?|nacht|days?|tage?n?|weeks?|wochen?|months?|monate?n?|years?|jahre?n?|h|hours?|stunden?|std|min|minutes?|minuten?|stück|stk|pcs|pieces?|personen|persons?|people|pers|pax|leute|km|kg|g|ml|l|gb|mb)(?![a-zß-ÿ]))/i;
+/** "2 x", "10 am": only with a number that can mean that, not "200 x 3" or "200 am 3. Tag". */
+const TIMES = /^\d{1,2}\s*x(?![a-zß-ÿ])|^(?:1[0-2]|[1-9])\s*[ap]m(?![a-zß-ÿ])/i;
+
+const MONTH = '(?:jan(?:uary?)?|feb(?:ruary?)?|mar(?:ch)?|märz?|apr(?:il)?|mai|may|jun[ei]?|jul[iy]?|aug(?:ust)?|sept?(?:ember)?|o[kc]t(?:ober)?|nov(?:ember)?|de[zc](?:ember)?)';
+/** "5. Januar", "Januar 2026": a day or a year, not a price. */
+const DAY_BEFORE_MONTH = new RegExp(`^\\.?\\s*${MONTH}(?![a-zß-ÿ])`, 'i');
+const AFTER_MONTH = new RegExp(`(?:^|\\s)${MONTH}\\.?\\s+$`, 'i');
+/** Before a number that names something: "table 4", "Tag 3". Not "room" or "Zimmer": "2 Zimmer 90" is a price. */
+const NUMBERED = /(?:^|\s)(?:table|tisch|gate|gleis|platform|terminal|seat|day|tag|nr\.?|no\.|route|highway|line|linie|soi)\s+$/i;
+/** Before a number that is a name only with the price right behind it: "Bus 42 3", "Benzin 95 60". */
+const MAYBE_NUMBERED = /(?:^|\s)(?:bus|tram|room|zimmer|benzin|super|fuel|petrol)\s+$/i;
+/** After a number that counts the word behind it: "2 beers", but not "15 with tip". */
+const COUNTS_WORD = /^\s*(?!(?:mit|with|für|for|und|and|inkl|incl|bei|at|in|im|am|on|zum|zur|nach|to)(?![a-zß-ÿ]))[a-zß-ÿ]/i;
+
+/** What stands around a number: the currency it is in and how much of the line belongs to it, or why it is hardly the price. */
+function readNumber(line: string, start: number, end: number) {
+  const before = line.slice(0, start);
+  const after = line.slice(end);
+  const sign = '([€$£¥฿₫₩₹₱])';
+  let m: RegExpExecArray | null;
+  // "2 €15": a sign right before a digit belongs to that one.
+  if ((m = new RegExp(`^\\s*${sign}(?!\\d)`).exec(after))) return { start, end: end + m[0].length, currency: SYMBOLS[m[1]], sure: true, odd: false };
+  if ((m = new RegExp(`${sign}\\s*$`).exec(before))) return { start: m.index, end, currency: SYMBOLS[m[1]], sure: true, odd: false };
+  if ((m = /^\s*([a-z]+)(?![a-zß-ÿ])/i.exec(after))) {
+    const code = m[1].length === 3 ? m[1].toUpperCase() : '';
+    const known = KNOWN_CODES.includes(code) ? code : CURRENCY_WORDS[m[1].toLowerCase()];
+    // Three capitals may be a code we do not list ("300 RSD") or a word ("2 BBQ 45"): not proof of a price.
+    if (known || (code && m[1] === code)) return { start, end: end + m[0].length, currency: known ?? code, sure: !!known, odd: false };
+  }
+  // Before the number only in capitals: "try 42" and "pen 3" are words.
+  if ((m = /(?:^|[^A-Za-zß-ÿ])([A-Z]{3})\s*$/.exec(before)) && KNOWN_CODES.includes(m[1])) {
+    return { start: start - m[0].length + m[0].indexOf(m[1]), end, currency: m[1], sure: true, odd: false };
+  }
+  // Part of a name ("A380", "7up", "table 4"), a range or a date ("24.12.", "Januar 2026"), a count.
+  const digits = line.slice(start, end);
+  const odd = /[a-zß-ÿ]-?$|\d[-./]$/i.test(before) || /^(?:[a-zß-ÿ]|[-/]\d)/i.test(after) || COUNTS.test(after) || TIMES.test(line.slice(start)) || NUMBERED.test(before)
+    || (/^\d{1,2}\.\d{1,2}$/.test(digits) && /^\./.test(after))
+    || (/^(?:0?[1-9]|[12]\d|3[01])$/.test(digits) && DAY_BEFORE_MONTH.test(after))
+    || (/^(?:19|20)\d{2}$/.test(digits) && AFTER_MONTH.test(before));
+  return { start, end, currency: null, sure: false, odd };
+}
+
 /**
  * One line like "Dinner 42", "Taxi 12,50€", "$15 lunch" or "Beer 3.5 EUR",
- * taken apart into what, how much and in what. Null when there is no
- * number in it. The title is what is left; empty when only a number was
- * typed, so the caller can fall back to the category.
+ * taken apart into what, how much and in what. With several numbers the
+ * price is the one with a currency next to it, else the last that is not a
+ * count, a date or part of a name: "2 Bier 8,50€", "7-Eleven 45",
+ * "Dinner 60 for 2", "Dinner 60 split in 3", "Miete 800 Januar 2026".
+ * Null when there is no price in it. The title is what is left; empty when
+ * only a number was typed, so the caller can fall back to the category.
  */
 export function parseQuickEntry(text: string, fallback: string): QuickEntry | null {
   const line = text.trim();
-  if (!line) return null;
-  const number = /(?:([€$£¥฿₫₩₹₱])\s*)?(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?:\s*([€$£¥฿₫₩₹₱])|\s*([A-Za-z]{3})(?![A-Za-z]))?/;
-  const m = number.exec(line);
-  if (!m) return null;
-  const amount = parseTypedAmount(m[2]);
-  if (amount === null) return null;
-  let currency = fallback;
-  let consumed = m[0];
-  const symbol = m[1] ?? m[3];
-  if (symbol) currency = SYMBOLS[symbol];
-  else if (m[4]) {
-    const code = m[4].toUpperCase();
-    if (KNOWN_CODES.includes(code) || m[4] === code) currency = code;
-    // A word that only looked like a code stays in the title.
-    else consumed = m[0].slice(0, m[0].length - m[4].length).trimEnd();
+  // Blanked out, not removed: the places in the line stay the same.
+  const rest = line.replace(NOT_A_PRICE, (m) => '_'.repeat(m.length));
+  const found: { amount: number; start: number; end: number; currency: string | null; sure: boolean; odd: boolean; people: boolean }[] = [];
+  NUMBER.lastIndex = 0;
+  for (let m = NUMBER.exec(rest); m; m = NUMBER.exec(rest)) {
+    const people = /(?:^|\s)(?:für|for)\s+$/i.test(rest.slice(0, m.index));
+    let raw = m[0];
+    // "Dinner for 2 100€", "Table 4 120€" and "Flight AB123 200" are two numbers, "Rent 1 200" is one.
+    if ((people || NUMBERED.test(rest.slice(0, m.index)) || /[a-zß-ÿ]$/i.test(rest.slice(0, m.index))) && /\s/.test(m[1] ?? '')) {
+      raw = raw.split(/\s/)[0];
+      NUMBER.lastIndex = m.index + raw.length;
+    }
+    const around = readNumber(line, m.index, m.index + raw.length);
+    const amount = parseTypedAmount(raw, around.currency ?? fallback);
+    if (!amount) continue;
+    const last = found[found.length - 1];
+    const price = found.filter((f) => !f.odd && f.amount > amount).pop();
+    if (price && /^\d{1,2}$/.test(raw)) {
+      // A small whole number after the price is not the price, whatever stands
+      // between them: "Taxi 15 mit 3 Leuten", "Hostel 300 Bett 4". Unless the
+      // first one was a count or a name: "10 Eier 3", "Benzin 95 60".
+      const counted = price.start === 0 && /^\d{1,2}$/.test(line.slice(0, price.end)) && COUNTS_WORD.test(line.slice(price.end));
+      const named = MAYBE_NUMBERED.test(line.slice(0, price.start)) && /^[\s,]*$/.test(line.slice(price.end, m.index));
+      if (!(counted || named) || COUNTS_WORD.test(line.slice(around.end))) around.odd = true;
+    }
+    // "Visa 1900 2026": the year of what was paid, but "2 Bier 2030" is a price.
+    if (last && !last.odd && /^20[23]\d$/.test(raw) && last.amount >= 100) around.odd = true;
+    found.push({ amount, people, ...around });
   }
-  const title = (line.slice(0, m.index) + ' ' + line.slice(m.index + consumed.length))
+  if (found.length === 0) return null;
+  const plain = found.filter((f) => !f.odd);
+  let price = found.find((f) => f.sure) ?? plain[plain.length - 1] ?? found[0];
+  // "Dinner 60 for 2", but "2 beers for 8".
+  const other = plain[plain.length - 2];
+  if (!price.sure && price.people && other && other.amount > price.amount) price = other;
+  const title = (line.slice(0, price.start) + ' ' + line.slice(price.end))
     .replace(/\s+/g, ' ')
+    .replace(/ ,/g, ',')
     .replace(/^[\s:,.\-–]+|[\s:,.\-–]+$/g, '')
     .trim();
-  return { title: title ? title[0].toUpperCase() + title.slice(1) : '', amount, currency };
+  return { title: title ? title[0].toUpperCase() + title.slice(1) : '', amount: price.amount, currency: price.currency ?? fallback };
 }

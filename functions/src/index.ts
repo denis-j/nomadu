@@ -24,11 +24,12 @@ import {
   buildCityTipsPrompt,
   buildStopSuggestionPrompt,
   coerceActivitySuggestions,
+  languageOf,
   sanitize,
   type Leg,
 } from './prompts';
 import { consumeQuota } from './rateLimit';
-import { cachedCityTips, isPlainPlaceName } from './cityTips';
+import { cachedCityTips, isPlainPlaceName, knownCity } from './cityTips';
 import { requireAppAccess, revenueCatKey } from './access';
 
 initializeApp();
@@ -101,7 +102,7 @@ export const suggestStops = onCall(options, async (request) => {
   await requireAppAccess(request, uid, 'suggestStops');
   await consumeQuota(uid, 'suggestStops');
 
-  const prompt = buildStopSuggestionPrompt(journeyTitle, legs, visaTaxContext, userPreference);
+  const prompt = buildStopSuggestionPrompt(journeyTitle, legs, visaTaxContext, userPreference, languageOf(data.language));
   const raw = await generateText(geminiKey.value(), prompt, 512, 0.8);
 
   const parsed = extractJsonArray(raw);
@@ -121,24 +122,34 @@ export const cityTips = onCall(options, async (request) => {
 
   const city = requireString(data.city, 'city', 80);
   const country = requireString(data.country, 'country', 80);
-  if (!isPlainPlaceName(city) || !isPlainPlaceName(country)) {
+  const known = knownCity(city, country);
+  if (!known && (!isPlainPlaceName(city) || !isPlainPlaceName(country))) {
     throw new HttpsError('invalid-argument', 'No tips for this place.');
   }
+
+  const language = languageOf(data.language);
+  const generate = async (place: { city: string; country: string }) => {
+    await requireAppAccess(request, uid, 'cityTips');
+    await consumeQuota(uid, 'cityTips');
+    const text = await generateText(geminiKey.value(), buildCityTipsPrompt(place.city, place.country, language), 512, 0.8);
+    if (!text) {
+      throw new HttpsError('internal', 'The AI returned an empty response. Please try again.');
+    }
+    return text;
+  };
 
   // Shared across users: the model runs once per city, then everyone reads
   // the same answer back. The quota is only spent when it does run.
   // Reading tips someone else already paid for costs nothing; only a new
   // generation has to come from a paying account in the real app.
-  const { tips } = await cachedCityTips(city, country, async () => {
-    await requireAppAccess(request, uid, 'cityTips');
-    await consumeQuota(uid, 'cityTips');
-    const text = await generateText(geminiKey.value(), buildCityTipsPrompt(city, country), 512, 0.8);
-    if (!text) {
-      throw new HttpsError('internal', 'The AI returned an empty response. Please try again.');
-    }
-    return text;
-  });
-  return { tips };
+  // Only for a city from our own list, asked for by the name in that list:
+  // whatever else the caller wrote is answered to them alone.
+  const tips = known
+    ? (await cachedCityTips(known.city, known.country, () => generate(known), language)).tips
+    : await generate({ city, country });
+  // The app keeps an answer only when it is in the language it asked for;
+  // a server from before this one ignores the question.
+  return { tips, language };
 });
 
 // ─── Activity suggestions ────────────────────────────────────────────────────
@@ -168,7 +179,7 @@ export const suggestActivities = onCall(options, async (request) => {
   await requireAppAccess(request, uid, 'suggestActivities');
   await consumeQuota(uid, 'suggestActivities');
 
-  const prompt = buildActivitySuggestionPrompt({ city, country, startDate, endDate, existing, interests });
+  const prompt = buildActivitySuggestionPrompt({ city, country, startDate, endDate, existing, interests, language: languageOf(data.language) });
   const raw = await generateText(geminiKey.value(), prompt, 2048, 0.8);
 
   const parsed = extractJsonArray(raw);

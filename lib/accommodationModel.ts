@@ -270,7 +270,8 @@ function pickDate(value: unknown, fallback: string, field: string): string {
 // ─── Scalars ─────────────────────────────────────────────────────────────────
 
 const CURRENCY = /^[A-Z]{3}$/;
-const MAX_AMOUNT = 10_000_000;
+// One limit for every currency: a year's rent in dong or rupiah is hundreds of millions.
+const MAX_AMOUNT = 1_000_000_000;
 
 /** Money is a number with two decimals and a currency beside it, never a string. */
 export function pickAmount(value: unknown, fallback: number | null, field: string): number | null {
@@ -360,14 +361,25 @@ function pickTimestamp(value: unknown, fallback: string | null, field: string): 
   return t.toISOString();
 }
 
+/** Sixteen digits in fours or in one piece, or fifteen as 4-6-5 (Amex). Looked at from every group on, so a number before it does not hide it. */
+const CARD_LAYOUT = /(?:^|\D)(?=([2-6]\d{3}([ -]?)\d{4}\2\d{4}\2\d{4}(?!\d)|3[47]\d{2}([ -]?)\d{6}\3\d{5}(?!\d)))/g;
+
 /**
  * Does the text carry something that passes for a payment card number?
  * Thirteen to nineteen digits in a row (spaces and dashes allowed) that pass
  * the Luhn check. A booking reference is shorter or has letters, so it does
- * not trip this; a card number typed into "notes" does.
+ * not trip this; a card number typed into "notes" does. A phone number with
+ * its country code (+49 or 0049, at most 15 digits) is left out: every
+ * tenth of them passes the check by chance. A number written the way cards
+ * are counts wherever it stands, also right behind a phone number.
  */
 export function containsCardNumber(text: string): boolean {
-  const runs = text.replace(/[\s-]/g, '').match(/\d{13,19}/g);
+  if ([...text.matchAll(CARD_LAYOUT)].some((m) => luhn(m[1].replace(/\D/g, '')))) return true;
+  const rest = text.replace(/\+?\d(?:(?:[()/.-]|[^\S\r\n])*\d)*/g, (m) => {
+    const digits = m.replace(/\D/g, '').replace(/^00/, '');
+    return /^(?:\+|00)/.test(m) && digits.length <= 15 ? '|' : m;
+  });
+  const runs = rest.replace(/[\s-]/g, '').match(/\d{13,19}/g);
   if (!runs) return false;
   return runs.some(luhn);
 }

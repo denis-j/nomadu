@@ -7,6 +7,7 @@ import { Dropdown } from './Dropdown';
 import { FormField, FormSeparator } from './FormField';
 import { StatusChip } from './SheetRows';
 import { currencyChoices, promptCurrency } from '../lib/currencies';
+import { amountText } from '../lib/amounts';
 import { useTranslation } from '../contexts/LanguageContext';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
@@ -133,6 +134,7 @@ export function TextRow({
   autoCapitalize?: 'none' | 'sentences' | 'words' | 'characters';
   last?: boolean;
 }) {
+  const { t } = useTranslation();
   const { draft, setDraft, focused } = useDraft(value);
   return (
     <>
@@ -149,6 +151,8 @@ export function TextRow({
         autoCapitalize={autoCapitalize}
         autoCorrect={false}
         returnKeyType="done"
+        // Over a number pad the key is React Native's own, and English without this.
+        inputAccessoryViewButtonLabel={t('common.done')}
       />
       {!last && <FormSeparator />}
     </>
@@ -241,6 +245,7 @@ export function MoneyRow({
         placeholder={label}
         keyboardType="decimal-pad"
         returnKeyType="done"
+        inputAccessoryViewButtonLabel={t('common.done')}
         trailing={
   <Dropdown
               title={t('comp.currency')}
@@ -263,22 +268,19 @@ export function MoneyRow({
 
 // ─── Parsing what the fields hold ────────────────────────────────────────────
 
-/** "1,200.50" or "1200,50" as a number; empty as null. Bad text stays a string so the model can refuse it. */
-export function parseAmount(text: string): number | null | string {
+export { amountText, parseAmount } from '../lib/amounts';
+
+/** A link as typed: "airbnb.com/rooms/1" gets the https:// people leave out. Anything else is handed on, so the model can refuse it. */
+export function parseLink(text: string): string | null {
   const t = text.trim();
   if (!t) return null;
-  const n = Number(t.replace(/\s/g, '').replace(',', '.'));
-  return Number.isFinite(n) ? n : t;
-}
-
-export function amountText(value: number | null): string {
-  return value === null ? '' : String(value);
+  return /^(?:[^\s/.:@]+\.)+[a-z]{2,}(?:[/?#:]\S*)?$/i.test(t) ? `https://${t}` : t;
 }
 
 /** "4.8" on a 5-point platform, "8.6/10" on a 10-point one. */
 export function ratingText(rating: number | null, scale: 5 | 10): string {
   if (rating === null) return '';
-  return scale === 10 ? `${rating}/10` : String(rating);
+  return scale === 10 ? `${amountText(rating)}/10` : amountText(rating);
 }
 
 /**

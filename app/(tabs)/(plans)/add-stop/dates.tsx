@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Calendar, type DateData } from 'react-native-calendars';
+import { Calendar, type DateData } from '../../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { StopSummary } from '../../../../components/StopSummary';
 import { parseDate } from '../../../../lib/database';
 import { useTranslation } from '../../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../../components/HeaderAction';
 
 type Params = {
@@ -48,6 +49,7 @@ export default function AddStopDatesScreen() {
   const [startDate, setStartDate] = useState(initialStart);
   const [endDate, setEndDate] = useState(initialEnd);
   const [pickingEnd, setPickingEnd] = useState(lockStart);
+  useDiscardGuard(useChanged([fmt(startDate), fmt(endDate)]));
 
 
   const handleDayPress = (day: DateData) => {

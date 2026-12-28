@@ -14,6 +14,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FunctionsError, httpsCallable } from 'firebase/functions';
 import { functions } from './firebase';
 import type { ActivityCategory, ActivitySource } from './activityModel';
+import { activeLanguage } from './i18n/locale';
+
+/**
+ * What the AI writes is read in the app and kept on the trip, so every call
+ * says in which language. Servers from before that ignore it and answer in
+ * English.
+ */
+type WithLanguage<T> = T & { language: ReturnType<typeof activeLanguage> };
 
 /**
  * Turn a Functions error into something worth showing a user.
@@ -75,18 +83,19 @@ export async function suggestNextStops(
   userPreference?: string,
 ): Promise<StopSuggestion[]> {
   const { suggestions } = await call<
-    {
+    WithLanguage<{
       journeyTitle: string;
       legs: { city: string; country: string; startDate: string; endDate: string }[];
       visaTaxContext?: string;
       userPreference?: string;
-    },
+    }>,
     { suggestions: StopSuggestion[] }
   >('suggestStops', {
     journeyTitle,
     legs,
     visaTaxContext,
     userPreference: userPreference?.trim() || undefined,
+    language: activeLanguage(),
   });
 
   return suggestions;
@@ -95,18 +104,21 @@ export async function suggestNextStops(
 // ─── City tips ────────────────────────────────────────────────────────────────
 
 export async function getCityTips(city: string, country: string): Promise<string> {
-  const cacheKey = `city_tips_${city}_${country}`.replace(/\s+/g, '_').toLowerCase();
+  const language = activeLanguage();
+  // English keeps the key it had before there was another language.
+  const cacheKey = `city_tips_${city}_${country}${language === 'en' ? '' : `_${language}`}`.replace(/\s+/g, '_').toLowerCase();
   try {
     const cached = await AsyncStorage.getItem(cacheKey);
     if (cached) return cached;
   } catch {}
 
-  const { tips } = await call<{ city: string; country: string }, { tips: string }>(
+  const { tips, language: written = 'en' } = await call<WithLanguage<{ city: string; country: string }>, { tips: string; language?: string }>(
     'cityTips',
-    { city, country },
+    { city, country, language },
   );
 
-  AsyncStorage.setItem(cacheKey, tips).catch(() => {});
+  // Kept for good, so not under another language than it is in.
+  if (written === language) AsyncStorage.setItem(cacheKey, tips).catch(() => {});
   return tips;
 }
 
@@ -173,12 +185,13 @@ export async function suggestActivities(
   interests?: string,
 ): Promise<ActivitySuggestion[]> {
   const { suggestions } = await call<
-    { city: string; country: string; startDate: string; endDate: string; existing: string[]; interests?: string },
+    WithLanguage<{ city: string; country: string; startDate: string; endDate: string; existing: string[]; interests?: string }>,
     { suggestions: ActivitySuggestion[] }
   >('suggestActivities', {
     ...stop,
     existing: existing.slice(0, 50),
     interests: interests?.trim() || undefined,
+    language: activeLanguage(),
   });
   return suggestions;
 }
@@ -211,5 +224,5 @@ export async function importActivityLink(
   url: string,
   stops: { id: string; city: string; country: string; start_date: string; end_date: string }[],
 ): Promise<LinkImport> {
-  return call<{ url: string; stops: typeof stops }, LinkImport>('importActivityLink', { url, stops: stops.slice(0, 80) });
+  return call<WithLanguage<{ url: string; stops: typeof stops }>, LinkImport>('importActivityLink', { url, stops: stops.slice(0, 80), language: activeLanguage() });
 }

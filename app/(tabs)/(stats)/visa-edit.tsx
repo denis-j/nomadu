@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import {
@@ -31,6 +31,8 @@ import { consumePendingCountry } from '../../../lib/countryPickerBridge';
 import { showToast } from '../../../lib/toast';
 import { getCountryName } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
+import { FormScrollView } from '../../../components/FormScrollView';
 import { HeaderAction } from '../../../components/HeaderAction';
 
 /**
@@ -44,7 +46,6 @@ import { HeaderAction } from '../../../components/HeaderAction';
 export default function EditVisaScreen() {
   const { t } = useTranslation();
   const router = useRouter();
-  const nav = useNavigation();
   const params = useLocalSearchParams<{ id?: string; country?: string }>();
   const editId = params.id ? Number(params.id) : null;
 
@@ -60,6 +61,8 @@ export default function EditVisaScreen() {
   const [entries, setEntries] = useState<EntriesAllowed>('multiple');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [loaded, setLoaded] = useState(!editId);
+  const close = useDiscardGuard(useChanged([country?.code, label, validFrom, validTo, stay, entries, notes], loaded), { saving });
 
   // Pull the selection back when the country-picker form-sheet pops.
   useFocusEffect(
@@ -89,6 +92,7 @@ export default function EditVisaScreen() {
       }
       setEntries(uv.entries_allowed);
       setNotes(uv.notes ?? '');
+      setLoaded(true);
     });
   }, [editId]);
 
@@ -126,13 +130,13 @@ export default function EditVisaScreen() {
       else await insertUserVisa(payload);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast(editId ? t('visaForm.visaUpdated') : t('visaForm.visaAdded'));
-      nav.goBack();
+      close();
     } catch {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       showToast(t('visaForm.couldNotSaveVisa'), 'error');
       setSaving(false);
     }
-  }, [missing, country, label, validFrom, validTo, stay, entries, notes, editId, nav]);
+  }, [missing, country, label, validFrom, validTo, stay, entries, notes, editId, close]);
 
   const handleDelete = () => {
     if (!editId) return;
@@ -145,7 +149,7 @@ export default function EditVisaScreen() {
           await markUserVisaDeleted(editId);
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           showToast(t('visaForm.visaDeleted'));
-          router.back();
+          close();
         },
       },
     ]);
@@ -160,11 +164,7 @@ export default function EditVisaScreen() {
         }}
       />
 
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={visaFormStyles.content}
-        keyboardShouldPersistTaps="handled"
-      >
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <VisaSummary
           country={country}
           ruleSummary={stay ? stayRuleLabel(label, stay, t) : label.trim() || t('visaForm.visa')}
@@ -189,7 +189,9 @@ export default function EditVisaScreen() {
           setValidTo={setValidTo}
         />
 
-        <StayPicker value={stay} onChange={setStay} />
+        {/* Its number fields start from the value it is mounted with: without
+            the key that was 90/180, not this visa's own rule. */}
+        <StayPicker key={loaded ? 'loaded' : 'loading'} value={stay} onChange={setStay} />
 
         <SectionLabel>{t('visaForm.entriesAllowed')}</SectionLabel>
         <EntriesFields entries={entries} setEntries={setEntries} />
@@ -210,7 +212,7 @@ export default function EditVisaScreen() {
             <Text style={styles.deleteText}>{t('visaForm.deleteVisa')}</Text>
           </Pressable>
         )}
-      </ScrollView>
+      </FormScrollView>
     </>
   );
 }

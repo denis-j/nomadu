@@ -5,8 +5,8 @@ import {
   collection,
   doc,
   documentId,
-  getDoc,
-  getDocs,
+  getDocFromServer,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -28,6 +28,7 @@ import {
   applyMyAvatar,
   getMeta,
   setMeta,
+  getTripBySyncId,
   getTripSyncStamps,
   getInstallId,
   updateJourneyShareCodeBySyncId,
@@ -40,8 +41,10 @@ import {
   clearSharedDirty,
   upsertJourneyFromCloud,
   upsertTripFromCloud,
+  type JourneyForSync,
   type JourneySyncLeg,
   type JourneySyncTraveller,
+  forgetDocumentsOfDeletedJourneys,
   purgeSyncedTombstones,
 } from './database';
 import {
@@ -81,8 +84,9 @@ import {
   upsertExpenseFromCloud,
 } from './expenses';
 import { normalizeExpense, type Expense } from './expenseModel';
-import { pullDocumentsFromCloud, pushDocumentsToCloud, watchDocuments } from './documentSync';
-import { forgetFollowedJourneyWithDocuments } from './documents';
+import { hasUnsentDocuments, pullDocumentsFromCloud, pushDocumentsToCloud, watchDocuments } from './documentSync';
+import { forgetStashedDocuments, restoreStashedDocuments } from './documentStash';
+import { forgetFollowedJourneyWithDocuments, removeDocumentFile } from './documents';
 import { localIsNewer, parseSyncStamp } from './syncTime';
 import { cloudChanged } from './syncTrigger';
 import { clearBadgeProgress } from './badges';
@@ -158,6 +162,17 @@ const LEGACY_ID_PREFIX = 'local_';
 /** Firestore commits at most 500 operations per batch. */
 const BATCH_LIMIT = 500;
 
+/**
+ * Every read here goes to the server. Offline, a plain `getDocs` does not
+ * fail: it answers from the memory cache, which is empty after a start, and
+ * the pulls and pushes below then take "nothing there" at its word, forget
+ * trips, drop files and overwrite newer cloud copies. This is the error they
+ * get instead: no connection, nothing decided, try again later.
+ */
+export function isOffline(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'unavailable';
+}
+
 // ─── Reading only what changed ───
 //
 // Every start used to read each collection whole, three times over: the
@@ -210,8 +225,8 @@ async function changedDocs(
   const { since, full } = await pullCursor(name);
   const startedAt = new Date().toISOString();
   const snapshot = full || !since
-    ? await getDocs(coll)
-    : await getDocs(query(coll, where('synced_at', '>', Timestamp.fromDate(since))));
+    ? await getDocsFromServer(coll)
+    : await getDocsFromServer(query(coll, where('synced_at', '>', Timestamp.fromDate(since))));
   if (__DEV__) console.log(`[sync] ${name} pull: ${full || !since ? 'full' : 'changes only'}, ${snapshot.size} documents`);
   let newest = 0;
   for (const d of snapshot.docs) {
@@ -246,7 +261,7 @@ async function pushScope<T>(
   const cloud = new Map<string, DocumentData>();
 
   if (!mark) {
-    const snapshot = await getDocs(coll);
+    const snapshot = await getDocsFromServer(coll);
     snapshot.forEach((d) => cloud.set(d.id, d.data()));
   } else {
     const since = Date.parse(mark) - CURSOR_MARGIN_MS;
@@ -258,7 +273,7 @@ async function pushScope<T>(
     const ids = rows.map(syncIdOf).filter((id): id is string => !!id);
     for (let i = 0; i < ids.length; i += IN_LIMIT) {
       const chunk = ids.slice(i, i + IN_LIMIT);
-      const snapshot = await getDocs(query(coll, where(documentId(), 'in', chunk)));
+      const snapshot = await getDocsFromServer(query(coll, where(documentId(), 'in', chunk)));
       snapshot.forEach((d) => cloud.set(d.id, d.data()));
     }
   }
@@ -297,7 +312,18 @@ export async function pushTripsToCloud(uid: string): Promise<void> {
     ops = 0;
   };
 
-  for (const trip of trips) {
+  for (const row of trips) {
+    let trip = row;
+    // Its last day was moved by tracking: an edit made elsewhere meanwhile is
+    // taken in first. The pull did that, except for one made since, or by an
+    // app from before `synced_at`.
+    const theirs = trip.extension && trip.sync_id ? cloud.get(trip.sync_id) : undefined;
+    if (theirs) {
+      await upsertTripFromCloud(tripFromDoc(trip.sync_id!, theirs));
+      const merged = await getTripBySyncId(trip.sync_id!);
+      if (!merged) continue;
+      trip = merged;
+    }
     const legacyId = isLegacySyncId(trip.sync_id) ? trip.sync_id : null;
     const needsNewId = !trip.sync_id || legacyId !== null;
     const syncId = needsNewId ? Crypto.randomUUID() : trip.sync_id!;
@@ -375,33 +401,35 @@ function rememberTripStamp(stamps: Map<string, string | null>, syncId: string, u
   else stamps.set(syncId, updatedAt);
 }
 
+function tripFromDoc(id: string, data: DocumentData) {
+  return {
+    sync_id: id,
+    city: data.city,
+    country: data.country,
+    country_code: data.country_code,
+    latitude: data.latitude ?? null,
+    longitude: data.longitude ?? null,
+    start_date: data.start_date,
+    end_date: data.end_date ?? null,
+    days: data.days ?? 1,
+    updated_at: data.updated_at instanceof Timestamp
+      ? data.updated_at.toDate().toISOString()
+      : new Date().toISOString(),
+    deleted: data.deleted === true,
+    local_id: data.local_id ?? null,
+    install_id: typeof data.install_id === 'string' ? data.install_id : null,
+  };
+}
+
 export async function pullTripsFromCloud(uid: string): Promise<void> {
   const changed = await changedDocs('trips', tripsCollection(uid));
   const stamps = await getTripSyncStamps();
 
   for (const docSnap of changed.docs) {
-    const data = docSnap.data();
-    const updatedAt = data.updated_at instanceof Timestamp
-      ? data.updated_at.toDate().toISOString()
-      : new Date().toISOString();
-    if (!tripBringsNews(stamps, docSnap.id, updatedAt, data.deleted === true)) continue;
-    rememberTripStamp(stamps, docSnap.id, updatedAt, data.deleted === true);
-
-    await upsertTripFromCloud({
-      sync_id: docSnap.id,
-      city: data.city,
-      country: data.country,
-      country_code: data.country_code,
-      latitude: data.latitude ?? null,
-      longitude: data.longitude ?? null,
-      start_date: data.start_date,
-      end_date: data.end_date ?? null,
-      days: data.days ?? 1,
-      updated_at: updatedAt,
-      deleted: data.deleted === true,
-      local_id: data.local_id ?? null,
-      install_id: typeof data.install_id === 'string' ? data.install_id : null,
-    });
+    const trip = tripFromDoc(docSnap.id, docSnap.data());
+    if (!tripBringsNews(stamps, trip.sync_id, trip.updated_at, trip.deleted)) continue;
+    rememberTripStamp(stamps, trip.sync_id, trip.updated_at, trip.deleted);
+    await upsertTripFromCloud(trip);
   }
   await changed.done();
 }
@@ -580,6 +608,8 @@ export async function pushJourneysToCloud(uid: string): Promise<void> {
       await setDoc(doc(sharedJourneysCollection(), syncId), data, { merge: true });
     } catch (err) {
       await clearJourneyShareCodeBySyncId(syncId);
+      // A deleted trip: the server took the mirror away before this write came.
+      if (data.deleted && (err as { code?: unknown } | null)?.code === 'permission-denied') continue;
       reportError(err, 'sync:journey-mirror');
     }
   }
@@ -643,7 +673,7 @@ async function takeFollowedJourney(id: string, data: DocumentData, uid: string, 
 }
 
 export async function pullSharedJourneysFromCloud(uid: string): Promise<void> {
-  const snapshot = await getDocs(query(sharedJourneysCollection(), where('member_uids', 'array-contains', uid)));
+  const snapshot = await getDocsFromServer(query(sharedJourneysCollection(), where('member_uids', 'array-contains', uid)));
   const seen = new Set<string>();
   for (const docSnap of snapshot.docs) {
     seen.add(docSnap.id);
@@ -651,8 +681,49 @@ export async function pullSharedJourneysFromCloud(uid: string): Promise<void> {
   }
   // Followed here but no longer shared with us: the owner stopped, or we left.
   for (const syncId of await getFollowedJourneySyncIds()) {
-    if (!seen.has(syncId)) await forgetFollowedJourneyWithDocuments(syncId);
+    if (!seen.has(syncId)) await forgetFollowed(syncId, uid);
   }
+}
+
+/**
+ * A followed trip that is missing from what is shared with us. With nothing
+ * unsent it goes. Otherwise what this phone still holds is sent first, and
+ * the trip only goes once the server says that it is really over; without
+ * an answer it stays until the next sync.
+ */
+async function forgetFollowed(syncId: string, uid: string): Promise<void> {
+  const journey = (await getAllJourneysForSync()).find((j) => j.sync_id === syncId && j.shared_owner_uid);
+  if (!journey) return;
+  const edits = await unsentEdits(journey);
+  if (edits || (await hasUnsentDocuments(journey, uid))) {
+    if (edits) await sendEdits(uid, journey, edits);
+    await pushDocumentsToCloud(uid, syncId);
+    if (await sharedWithUs(syncId, uid)) return;
+  }
+  await forgetFollowedJourneyWithDocuments(syncId);
+}
+
+/** The shared trip as the server has it now, or null when it is gone or closed to us. Throws without an answer. */
+async function sharedWithUs(syncId: string, uid: string): Promise<DocumentData | null> {
+  try {
+    const mirror = await getDocFromServer(doc(sharedJourneysCollection(), syncId));
+    const data = mirror.data();
+    return data && (data.member_uids ?? []).includes(uid) ? data : null;
+  } catch (err) {
+    // The rules answer this for a trip that is gone as well as for one we are off.
+    if ((err as { code?: unknown } | null)?.code === 'permission-denied') return null;
+    throw err;
+  }
+}
+
+/** What was changed on a followed trip here and has not reached its owner; null when nothing, or without the right to. */
+async function unsentEdits(journey: JourneyForSync) {
+  if (!journey.shared_can_edit) return null;
+  const plans = await getDirtyFollowedPlans(journey.sync_id);
+  const activities = await getDirtyFollowedActivities(journey.sync_id);
+  const expenses = await getDirtyFollowedExpenses(journey.sync_id);
+  if (!journey.shared_dirty && plans.length === 0 && activities.length === 0 && expenses.length === 0) return null;
+  return { plans, activities, expenses };
 }
 
 /**
@@ -662,86 +733,173 @@ export async function pullSharedJourneysFromCloud(uid: string): Promise<void> {
  * the version they were edited from (`base`), and the server merges only
  * what changed against it into the owner's trip, so a phone that missed
  * the owner's latest changes cannot replace them with its older list.
- * Afterwards the mirror, merged result included, is taken over here. When
- * an edit is refused (stale, or the right was taken away meanwhile), the
- * mirror wins over the edit.
+ * Afterwards the mirror, merged result included, is taken over here.
+ *
+ * Every entry stands on its own, and so does every trip: one that is
+ * refused or fails neither stops the others nor costs them their edits.
  */
 export async function pushSharedEdits(uid: string): Promise<void> {
   const followed = (await getAllJourneysForSync()).filter((j) => j.shared_owner_uid && !j.deleted);
-  const sendJourney = httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, 'updateSharedJourney');
-  const sendStay = httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, 'updateSharedAccommodation');
-  const sendActivity = httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, 'updateSharedActivity');
-  const sendExpense = httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, 'updateSharedExpense');
+  let failed: unknown = null;
   for (const journey of followed) {
-    const plans = journey.shared_can_edit ? await getDirtyFollowedPlans(journey.sync_id) : [];
-    const activities = journey.shared_can_edit ? await getDirtyFollowedActivities(journey.sync_id) : [];
-    const expenses = journey.shared_can_edit ? await getDirtyFollowedExpenses(journey.sync_id) : [];
-    if (!journey.shared_dirty && plans.length === 0 && activities.length === 0 && expenses.length === 0) continue;
-    let refused = false;
-    let merged = false;
     try {
-      if (journey.shared_dirty) {
-        const res = await sendJourney({
-          journeyId: journey.sync_id,
-          title: journey.title,
-          legs: journey.legs,
-          ...(journey.shared_base && { base: journey.shared_base }),
-          updatedAt: parseSyncStamp(journey.updated_at).toISOString(),
-        });
-        if (res.data.stale) refused = true;
-        else {
-          await clearSharedDirty(journey.sync_id, journey.updated_at);
-          merged = true;
+      const edits = await unsentEdits(journey);
+      if (edits) await sendEdits(uid, journey, edits);
+    } catch (err) {
+      failed ??= err;
+      if (isUnreachable(err)) break;
+    }
+  }
+  if (failed !== null) throw failed;
+}
+
+/** The server did not answer at all: the next call would only wait as long. */
+function isUnreachable(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return isOffline(err) || code === 'functions/unavailable' || code === 'functions/deadline-exceeded';
+}
+
+/** Refused for what the entry says, so sending the same again gets the same answer. */
+const ENTRY_REFUSED = ['functions/invalid-argument', 'functions/failed-precondition', 'functions/resource-exhausted'];
+
+/** Refused versions of entries already reported: they are sent again with every push. */
+const reportedRefusals = new Set<string>();
+
+/**
+ * The unsent edits of one followed trip, one after the other.
+ *
+ * - Taken, or older than the owner's version: no longer unsent.
+ * - Refused for its content: it stays on this phone, still unsent, and is
+ *   tried again with the next push. Nothing the user typed disappears.
+ * - The trip or the right is gone: the mirror decides what stays here.
+ * - No answer: stays unsent; the first such error is thrown at the end.
+ */
+async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullable<Awaited<ReturnType<typeof unsentEdits>>>): Promise<void> {
+  const journeyId = journey.sync_id;
+  const send = async (name: string, data: Record<string, unknown>) =>
+    (await httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, name)({ journeyId, ...data })).data;
+
+  type Entry = { version: string; trip?: boolean; stop: string | null; run: () => Promise<{ stale: boolean }>; sent: () => Promise<void>; reread?: boolean };
+  const entries: Entry[] = [];
+  if (journey.shared_dirty) {
+    entries.push({
+      version: `${journeyId}@${journey.updated_at}`,
+      trip: true,
+      stop: null,
+      run: () => send('updateSharedJourney', {
+        title: journey.title,
+        legs: journey.legs,
+        ...(journey.shared_base && { base: journey.shared_base }),
+        updatedAt: parseSyncStamp(journey.updated_at).toISOString(),
+      }),
+      sent: () => clearSharedDirty(journeyId, journey.updated_at),
+      // After a merge the mirror holds more than this phone sent.
+      reread: true,
+    });
+  }
+  for (const plan of edits.plans) {
+    const { local_id: _l, followed: _f, ...rest } = plan as typeof plan & { followed?: boolean };
+    entries.push({
+      version: `${plan.id}@${plan.updated_at}`,
+      stop: plan.stop_id,
+      run: () => send('updateSharedAccommodation', { plan: { ...rest, updated_at: parseSyncStamp(plan.updated_at).toISOString() } }),
+      sent: () => clearPlanDirty(plan.id, plan.updated_at),
+    });
+  }
+  // One at a time, each its own last-write-wins: two friends adding ideas
+  // to the same stop never meet.
+  for (const activity of edits.activities) {
+    const { local_id: _l, followed: _f, ...rest } = activity as typeof activity & { followed?: boolean };
+    const entry = { ...rest, updated_at: parseSyncStamp(activity.updated_at).toISOString() };
+    entries.push({
+      version: `${activity.id}@${activity.updated_at}`,
+      stop: entry.stop_id,
+      run: () => sendPlaced(entry, (a) => send('updateSharedActivity', { activity: a })),
+      sent: () => clearActivityDirty(activity.id, activity.updated_at),
+      reread: !!entry.stop_id && !journey.legs.some((l) => l.sync_id === entry.stop_id),
+    });
+  }
+  for (const expense of edits.expenses) {
+    const { local_id: _l, followed: _f, ...rest } = expense as typeof expense & { followed?: boolean };
+    // A deleted one goes without its people: servers from before
+    // `expensePeople` refuse to delete what was split with someone who left.
+    const entry = { ...rest, ...(expense.deleted && { paid_by: null, shares: [] }), updated_at: parseSyncStamp(expense.updated_at).toISOString() };
+    entries.push({
+      version: `${expense.id}@${expense.updated_at}`,
+      stop: entry.stop_id,
+      run: () => sendPlaced(entry, (e) => send('updateSharedExpense', { expense: e })),
+      sent: () => clearExpenseDirty(expense.id, expense.updated_at),
+      reread: !!entry.stop_id && !journey.legs.some((l) => l.sync_id === entry.stop_id),
+    });
+  }
+
+  let failed: unknown = null;
+  let reread = false;
+  // Stops added here that the owner's trip does not have as long as the trip
+  // itself did not go through. What was planned at one waits with it: sent
+  // ahead, it would arrive without its stop.
+  const known = new Set((journey.shared_base?.legs ?? []).map((l) => l.sync_id));
+  const waiting = new Set(journey.shared_dirty ? journey.legs.map((l) => l.sync_id).filter((id) => !known.has(id)) : []);
+  for (const entry of entries) {
+    if (entry.stop && waiting.has(entry.stop)) continue;
+    try {
+      const { stale } = await entry.run();
+      await entry.sent();
+      if (entry.trip) waiting.clear();
+      if (stale || entry.reread) reread = true;
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'functions/permission-denied' || code === 'functions/not-found') {
+        const mirror = await sharedWithUs(journeyId, uid);
+        if (!mirror || mirror.deleted === true || !canEditOf(mirror, uid)) {
+          // The right is gone, or the trip. What is no longer shared at all
+          // is forgotten by the pull.
+          if (mirror) await takeFollowedJourney(journeyId, mirror, uid, true);
+          return;
         }
+        // Only this entry has no place there (its stop is gone, its id is
+        // taken): the mirror wins over it, and over nothing else.
+        await entry.sent();
+        reread = true;
+      } else if (ENTRY_REFUSED.includes(String(code))) {
+        if (!reportedRefusals.has(entry.version)) reportError(err, 'sync:shared-edit-refused');
+        reportedRefusals.add(entry.version);
+      } else {
+        // A callable without a connection answers "internal", like one that
+        // crashed. This read tells them apart: offline it throws as such.
+        if (code === 'functions/internal') await sharedWithUs(journeyId, uid);
+        failed ??= err;
+        if (isUnreachable(err)) break;
       }
-      for (const plan of plans) {
-        const { local_id: _l, followed: _f, ...rest } = plan as typeof plan & { followed?: boolean };
-        const res = await sendStay({
-          journeyId: journey.sync_id,
-          plan: { ...rest, updated_at: parseSyncStamp(plan.updated_at).toISOString() },
-        });
-        if (res.data.stale) refused = true;
-        await clearPlanDirty(plan.id, plan.updated_at);
-      }
-      // One at a time, each its own last-write-wins: two friends adding
-      // ideas to the same stop never meet.
-      for (const activity of activities) {
-        const { local_id: _l, followed: _f, ...rest } = activity as typeof activity & { followed?: boolean };
-        const res = await sendActivity({
-          journeyId: journey.sync_id,
-          activity: { ...rest, updated_at: parseSyncStamp(activity.updated_at).toISOString() },
-        });
-        if (res.data.stale) refused = true;
-        await clearActivityDirty(activity.id, activity.updated_at);
-      }
-      for (const expense of expenses) {
-        const { local_id: _l, followed: _f, ...rest } = expense as typeof expense & { followed?: boolean };
-        const res = await sendExpense({
-          journeyId: journey.sync_id,
-          expense: { ...rest, updated_at: parseSyncStamp(expense.updated_at).toISOString() },
-        });
-        if (res.data.stale) refused = true;
-        await clearExpenseDirty(expense.id, expense.updated_at);
-      }
-    } catch (err: any) {
-      // The right is gone, or the trip: the mirror decides what stays here.
-      if (err?.code === 'functions/permission-denied' || err?.code === 'functions/not-found') refused = true;
-      else throw err;
     }
-    // After a merge the mirror holds more than this phone sent. Its
-    // snapshot may have arrived while the edit was still marked as unsent
-    // and been skipped, so it is read once more; an edit made here in the
-    // meantime is still kept (not forced).
-    if (refused || merged) {
-      const mirror = await getDoc(doc(sharedJourneysCollection(), journey.sync_id));
-      if (mirror.exists()) await takeFollowedJourney(mirror.id, mirror.data(), uid, refused);
-    }
+  }
+  // The mirror's snapshot may have arrived while an edit was still marked as
+  // unsent and been skipped, so it is read once more; what is still unsent
+  // here is kept.
+  if (reread && !isUnreachable(failed)) {
+    const mirror = await sharedWithUs(journeyId, uid);
+    if (mirror) await takeFollowedJourney(journeyId, mirror, uid);
+  }
+  if (failed !== null) throw failed;
+}
+
+/**
+ * An activity or expense, once more without its stop when the stop is not on
+ * the trip any more. The server places it itself by now; older ones answer
+ * "not-found", which would lose the entry.
+ */
+async function sendPlaced<T extends { stop_id: string | null }>(entry: T, send: (entry: T) => Promise<{ stale: boolean }>): Promise<{ stale: boolean }> {
+  try {
+    return await send(entry);
+  } catch (err) {
+    if (!entry.stop_id || (err as { code?: unknown } | null)?.code !== 'functions/not-found') throw err;
+    return send({ ...entry, stop_id: null });
   }
 }
 
 /** Owner side: friends who joined become travellers on the trip. */
 export async function pullMembersFromCloud(uid: string): Promise<void> {
-  const snapshot = await getDocs(query(sharedJourneysCollection(), where('owner_uid', '==', uid)));
+  const snapshot = await getDocsFromServer(query(sharedJourneysCollection(), where('owner_uid', '==', uid)));
   for (const docSnap of snapshot.docs) {
     await syncJourneyMembers(docSnap.id, membersOf(docSnap.data()), uid);
   }
@@ -1052,6 +1210,25 @@ export async function pullExpensesFromCloud(uid: string): Promise<void> {
 // ─── Bidirectional Sync ───
 
 /**
+ * One step after the other, whatever became of the one before, and the first
+ * error at the end. Without a connection every step would fail the same way,
+ * so the rest is left for the next sync, and there is nothing to report.
+ */
+async function runSteps(steps: [string, () => Promise<void>][]): Promise<unknown> {
+  let first: unknown = null;
+  for (const [name, run] of steps) {
+    try {
+      await run();
+    } catch (err) {
+      first ??= err;
+      if (isOffline(err)) break;
+      reportError(err, `sync:${name}`);
+    }
+  }
+  return first;
+}
+
+/**
  * Trips, visas and journeys, both directions. Pull first so cloud data is
  * never overwritten by an empty or stale local database, which is exactly
  * the state right after a reinstall.
@@ -1080,26 +1257,34 @@ export async function syncAll(uid: string): Promise<void> {
     ['activities:push', () => pushActivitiesToCloud(uid)],
     ['expenses:pull', () => pullExpensesFromCloud(uid)],
     ['expenses:push', () => pushExpensesToCloud(uid)],
+    ['documents:restore', () => restoreStashedDocuments(uid)],
     ['documents:pull', () => pullDocumentsFromCloud(uid)],
     ['documents:push', () => pushDocumentsToCloud(uid)],
     ['profile:push', () => pushProfileToCloud(uid)],
+    ['documents:forget', forgetDocumentsOfDeletedTrips],
     ['tombstones:purge', async () => { await purgeSyncedTombstones(); }],
   ];
 
-  let first: unknown = null;
-  for (const [name, run] of steps) {
-    try {
-      await run();
-    } catch (err) {
-      if (first === null) first = err;
-      reportError(err, `sync:${name}`);
-    }
-  }
+  const first = await runSteps(steps);
   // Open screens re-read what the pulls wrote, even when a later step failed.
   cloudChanged();
   if (first !== null) throw first;
 
   await setLastSyncTime(uid);
+}
+
+/**
+ * A trip deleted on another phone, or by its owner, takes the scans on this
+ * one along: nothing in the app leads to them any more.
+ */
+async function forgetDocumentsOfDeletedTrips(): Promise<void> {
+  for (const fileName of await forgetDocumentsOfDeletedJourneys()) {
+    try {
+      removeDocumentFile(fileName);
+    } catch (err) {
+      reportError(err, 'sync:document-file');
+    }
+  }
 }
 
 /**
@@ -1109,12 +1294,20 @@ export async function syncAll(uid: string): Promise<void> {
  * and accommodation only: the timeline has its own rhythm.
  */
 export async function pushPlans(uid: string): Promise<void> {
-  await pushJourneysToCloud(uid);
-  await pushSharedEdits(uid);
-  await pushAccommodationsToCloud(uid);
-  await pushActivitiesToCloud(uid);
-  await pushExpensesToCloud(uid);
-  await pushDocumentsToCloud(uid);
+  // Each on its own, as in syncAll: a friend's trip that fails must not keep
+  // this account's own changes on the phone.
+  const first = await runSteps([
+    // The face goes onto the trips with the journeys: not an old one, when
+    // it was changed on another phone while this one was open.
+    ['profile:pull', () => pullProfileFromCloud(uid)],
+    ['journeys:push', () => pushJourneysToCloud(uid)],
+    ['shared:push', () => pushSharedEdits(uid)],
+    ['accommodations:push', () => pushAccommodationsToCloud(uid)],
+    ['activities:push', () => pushActivitiesToCloud(uid)],
+    ['expenses:push', () => pushExpensesToCloud(uid)],
+    ['documents:push', () => pushDocumentsToCloud(uid)],
+  ]);
+  if (first !== null) throw first;
 }
 
 // ─── Realtime Listener ───
@@ -1229,13 +1422,22 @@ export function startRealtimeSync(uid: string): Unsubscribe {
     if (snapshot.docChanges().length > 0) cloudChanged();
   });
 
+  // Documents of shared trips: one listener per trip, brought in line with
+  // the trips by the two listeners below, which hear of one that is shared,
+  // joined or left. `notifyDocumentsChanged` wakes the open wallet.
+  const documents = watchDocuments(uid, notifyDocumentsChanged);
+  queue = queue.then(() => documents.update()).catch((err) => reportError(err, 'sync:documents-watch'));
+
   // Trips followed: a friend's edit shows up here; a trip no longer shared
   // with us leaves the query and is tombstoned.
   const unsubscribeFollowed = onSnapshot(query(sharedJourneysCollection(), where('member_uids', 'array-contains', uid)), inOrder('followed', async (snapshot) => {
     for (const change of snapshot.docChanges()) {
       try {
         if (change.type === 'removed') {
-          await forgetFollowedJourneyWithDocuments(change.doc.id);
+          // Only the server can say that a trip is gone; an answer from the
+          // cache is checked by asking for the whole list.
+          if (snapshot.metadata.fromCache) await pullSharedJourneysFromCloud(uid);
+          else await forgetFollowed(change.doc.id, uid);
         } else {
           await takeFollowedJourney(change.doc.id, change.doc.data(), uid);
         }
@@ -1243,7 +1445,10 @@ export function startRealtimeSync(uid: string): Unsubscribe {
         reportError(err, 'sync:followed-realtime');
       }
     }
-    if (snapshot.docChanges().length > 0) cloudChanged();
+    if (snapshot.docChanges().length > 0) {
+      cloudChanged();
+      await documents.update();
+    }
   }), (err) => reportError(err, 'sync:followed-listen'));
 
   // Trips shared: a friend joining becomes a traveller within seconds. A
@@ -1253,7 +1458,11 @@ export function startRealtimeSync(uid: string): Unsubscribe {
     for (const change of snapshot.docChanges()) {
       try {
         if (change.type === 'removed') {
-          await clearJourneyShareCodeBySyncId(change.doc.id);
+          if (!snapshot.metadata.fromCache) {
+            // Shared again, the trip gets a new mirror, without the stays.
+            mirroredPlans.delete(change.doc.id);
+            await clearJourneyShareCodeBySyncId(change.doc.id);
+          }
         } else {
           await syncJourneyMembers(change.doc.id, membersOf(change.doc.data()), uid);
           const code = change.doc.get('invite_code');
@@ -1263,7 +1472,10 @@ export function startRealtimeSync(uid: string): Unsubscribe {
         reportError(err, 'sync:shared-realtime');
       }
     }
-    if (snapshot.docChanges().length > 0) cloudChanged();
+    if (snapshot.docChanges().length > 0) {
+      cloudChanged();
+      await documents.update();
+    }
   }), (err) => reportError(err, 'sync:shared-listen'));
 
   // Loaded once, on the first snapshot, and kept in step: that first
@@ -1273,30 +1485,13 @@ export function startRealtimeSync(uid: string): Unsubscribe {
     if (!tripStamps) tripStamps = await getTripSyncStamps();
     for (const change of snapshot.docChanges()) {
       if (change.type === 'added' || change.type === 'modified') {
-        const data = change.doc.data();
-        const updatedAt = data.updated_at instanceof Timestamp
-          ? data.updated_at.toDate().toISOString()
-          : new Date().toISOString();
-        if (!tripBringsNews(tripStamps, change.doc.id, updatedAt, data.deleted === true)) continue;
+        const trip = tripFromDoc(change.doc.id, change.doc.data());
+        if (!tripBringsNews(tripStamps, trip.sync_id, trip.updated_at, trip.deleted)) continue;
 
         // One broken document must not cost the rest of the snapshot.
         try {
-          await upsertTripFromCloud({
-            sync_id: change.doc.id,
-            city: data.city,
-            country: data.country,
-            country_code: data.country_code,
-            latitude: data.latitude ?? null,
-            longitude: data.longitude ?? null,
-            start_date: data.start_date,
-            end_date: data.end_date ?? null,
-            days: data.days ?? 1,
-            updated_at: updatedAt,
-            deleted: data.deleted === true,
-            local_id: data.local_id ?? null,
-            install_id: typeof data.install_id === 'string' ? data.install_id : null,
-          });
-          rememberTripStamp(tripStamps, change.doc.id, updatedAt, data.deleted === true);
+          await upsertTripFromCloud(trip);
+          rememberTripStamp(tripStamps, trip.sync_id, trip.updated_at, trip.deleted);
         } catch (err) {
           reportError(err, 'sync:trips-realtime');
         }
@@ -1305,20 +1500,12 @@ export function startRealtimeSync(uid: string): Unsubscribe {
     if (snapshot.docChanges().length > 0) cloudChanged();
   });
 
-  // Documents of shared trips: one listener per trip, set up once the
-  // trips are known. `notifyDocumentsChanged` wakes the open wallet.
-  let unsubscribeDocuments: Unsubscribe | null = null;
-  watchDocuments(uid, notifyDocumentsChanged).then((u) => {
-    if (stopped) u();
-    else unsubscribeDocuments = u;
-  }).catch((err) => reportError(err, 'sync:documents-watch'));
-
   const unsubscribe: Unsubscribe = () => {
     stopped = true;
     later.forEach((u) => u());
     unsubscribeFollowed();
     unsubscribeShared();
-    unsubscribeDocuments?.();
+    documents.stop();
   };
   activeUnsubscribe = unsubscribe;
   return unsubscribe;
@@ -1358,6 +1545,17 @@ export async function clearAllTravelData(uid: string | null): Promise<void> {
     } catch (err) {
       reportError(err, 'sync:clear-travel-data');
     }
+  }
+
+  // Documents set aside for this account (lib/documentStash.ts): those of its
+  // planned trips are put back, as the trips stay; the rest goes.
+  if (uid) {
+    try {
+      await restoreStashedDocuments(uid);
+    } catch (err) {
+      reportError(err, 'sync:clear-travel-data');
+    }
+    forgetStashedDocuments(uid);
   }
 
   await clearBadgeProgress();

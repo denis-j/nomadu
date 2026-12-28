@@ -14,8 +14,9 @@
  *   2. **Usage threshold** "Schengen 90/180: 75% used". Reactive: we fire
  *                            these whenever we recalculate visa/tax statuses
  *                            (app open, trip insert, visa edit). State-keyed
- *                            by (type, code, threshold, year) so we send each
- *                            warning once per calendar year.
+ *                            by (type, code, threshold, period) so we send each
+ *                            warning once per period, and only the highest
+ *                            one when several are crossed at the same time.
  *
  *   3. **Expiry reminder** "Your Spain DN visa expires in 7 days". Absolute
  *                            time, scheduled via OS at the exact reminder date
@@ -34,6 +35,7 @@ import { inCountry, localizedCountryName } from './i18n/country';
 import { deviceLanguage, storedLanguage } from './i18n/stored';
 import { translateIn } from './i18n/translate';
 import { getCountryName } from '../utils/geography';
+import { toYmd } from './days';
 import type { VisaStatus } from './visaCalculations';
 import type { TaxStatus } from './taxCalculations';
 import { hasNoExpiry, type UserVisa } from './userVisas';
@@ -114,6 +116,10 @@ export async function fireArrivalIfNew(
 // ─── 2. Usage threshold warnings ────────────────────────────────────────────
 
 const THRESHOLDS = [75, 90, 100] as const;
+type Threshold = (typeof THRESHOLDS)[number];
+/** Past the last allowed day. At exactly 100 % that day is still allowed. */
+const VISA_THRESHOLDS = [...THRESHOLDS, 'over'] as const;
+type VisaThreshold = (typeof VISA_THRESHOLDS)[number];
 
 /**
  * De-duplication key for a threshold warning.
@@ -135,7 +141,7 @@ const ROLLING_PERIOD = 'rolling';
 function usageKey(
   type: 'visa' | 'tax',
   code: string,
-  threshold: number,
+  threshold: VisaThreshold,
   period: string,
 ): string {
   return `@notif_${type}_${code}_${threshold}_${period}`;
@@ -153,10 +159,17 @@ async function markSent(key: string): Promise<void> {
  * Fire any visa-usage or tax-residency threshold warnings that have been
  * crossed since the last check. Idempotent: each (entity, threshold, period)
  * tuple fires at most once. Safe to call frequently.
+ *
+ * One message per visa and country: the highest threshold crossed. The lower
+ * ones are marked as sent with it, or a first check at 92 % sent two at once.
+ *
+ * `isThere` says whether the traveller is in that country (or in Schengen)
+ * today: nobody has to leave a place they have already left.
  */
 export async function runUsageThresholdCheck(
   visaStatuses: VisaStatus[],
   taxStatuses: TaxStatus[],
+  isThere: (destinationCode: string) => boolean = () => true,
 ): Promise<void> {
   if (!(await checkNotificationPermissions())) return;
   const language = await storedLanguage();
@@ -165,59 +178,68 @@ export async function runUsageThresholdCheck(
   for (const visa of visaStatuses) {
     // visa_needed and expired states have no day count → no usage threshold.
     if (visa.status === 'visa_needed' || visa.status === 'expired') continue;
+    // Not started yet: its days are warned about under the visa or rule that counts now.
+    if (visa.validFrom && visa.validFrom > toYmd(new Date())) continue;
 
-    const rolling = visa.usagePeriod.endsWith(ROLLING_PERIOD);
-    for (const threshold of THRESHOLDS) {
-      const key = usageKey('visa', visa.destinationCode, threshold, visa.usagePeriod);
-      if (visa.percentUsed < threshold) {
-        // Back under the line: the next time the window fills up, warn again.
-        if (rolling) await AsyncStorage.removeItem(key);
-        continue;
+    const keyFor = (threshold: VisaThreshold) => usageKey('visa', visa.destinationCode, threshold, visa.usagePeriod);
+    const isReached = (threshold: VisaThreshold) =>
+      threshold === 'over' ? visa.daysAllowed > 0 && visa.daysUsed > visa.daysAllowed : visa.percentUsed >= threshold;
+    const reached = VISA_THRESHOLDS.filter(isReached);
+    if (visa.usagePeriod.endsWith(ROLLING_PERIOD)) {
+      // Back under the line: the next time the window fills up, warn again.
+      for (const threshold of VISA_THRESHOLDS) {
+        if (!isReached(threshold)) await AsyncStorage.removeItem(keyFor(threshold));
       }
-      if (await alreadySent(key)) continue;
-      await markSent(key);
-
-      const exceeded = threshold === 100;
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: say(exceeded ? 'visaOverTitle' : threshold >= 90 ? 'visaWarnTitle' : 'visaSoonTitle', {
-            country: localizedCountryName(visa.destination, language),
-            flag: visa.flag,
-          }),
-          body: exceeded
-            ? say('visaOverBody', { n: visa.daysAllowed })
-            : say('visaLeftBody', { left: visa.daysRemaining, n: visa.daysAllowed }) + (threshold >= 90 ? ` ${say('visaPlanExit')}` : ''),
-          sound: true,
-          data: { type: 'visa-threshold', code: visa.destinationCode, threshold },
-        },
-        trigger: null,
-      });
     }
+    const top = reached.at(-1);
+    if (top === undefined || (await alreadySent(keyFor(top)))) continue;
+    for (const threshold of reached) await markSent(keyFor(threshold));
+
+    const there = isThere(visa.destinationCode);
+    const left = say('visaLeftBody', { left: visa.daysRemaining, n: visa.daysAllowed });
+    const body: Record<VisaThreshold, string> = {
+      75: left,
+      90: there ? `${left} ${say('visaPlanExit')}` : left,
+      100: say(there ? 'visaLastDayBody' : 'visaAllUsedBody', { n: visa.daysAllowed }),
+      over: say('visaOverBody', { used: visa.daysUsed, n: visa.daysAllowed }) + (there ? ` ${say('visaLeave')}` : ''),
+    };
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: say(top === 'over' ? 'visaOverTitle' : top >= 90 ? 'visaWarnTitle' : 'visaSoonTitle', {
+          country: localizedCountryName(visa.destination, language),
+          flag: visa.flag,
+        }),
+        body: body[top],
+        sound: true,
+        data: { type: 'visa-threshold', code: visa.destinationCode, threshold: top },
+      },
+      trigger: null,
+    });
   }
 
   for (const tax of taxStatuses) {
-    for (const threshold of THRESHOLDS) {
-      if (tax.percentUsed < threshold) continue;
-      // Once per tax year, not per calendar year: the UK's runs across New
-      // Year and would warn twice. A moving window has no start to key on.
-      const period = tax.periodKind === 'year' ? tax.periodStart : String(new Date().getFullYear());
-      const key = usageKey('tax', tax.countryCode, threshold, period);
-      if (await alreadySent(key)) continue;
-      await markSent(key);
+    // Once per tax year, not per calendar year: the UK's runs across New
+    // Year and would warn twice. A moving window has no start to key on.
+    const period = tax.periodKind === 'year' ? tax.periodStart : String(new Date().getFullYear());
+    const keyFor = (threshold: Threshold) => usageKey('tax', tax.countryCode, threshold, period);
+    const reached = THRESHOLDS.filter((threshold) => tax.percentUsed >= threshold);
+    const top = reached.at(-1);
+    if (top === undefined || (await alreadySent(keyFor(top)))) continue;
+    for (const threshold of reached) await markSent(keyFor(threshold));
 
-      const isResident = threshold === 100;
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: say(isResident ? 'taxOverTitle' : 'taxSoonTitle', { country: localizedCountryName(tax.country, language), flag: tax.flag }),
-          body: isResident
-            ? say('taxOverBody', { n: tax.thresholdDays, place: inCountry(tax.country, language) })
-            : say('taxUsedBody', { used: tax.daysPresent, n: tax.thresholdDays, percent: Math.round(tax.percentUsed) }) + (threshold >= 90 ? ` ${say('taxLeave')}` : ''),
-          sound: true,
-          data: { type: 'tax-threshold', code: tax.countryCode, threshold },
-        },
-        trigger: null,
-      });
-    }
+    // Unlike a visa's last day, the threshold day itself already counts.
+    const isResident = top === 100;
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title: say(isResident ? 'taxOverTitle' : 'taxSoonTitle', { country: localizedCountryName(tax.country, language), flag: tax.flag }),
+        body: isResident
+          ? say('taxOverBody', { n: tax.daysPresent, place: inCountry(tax.country, language) })
+          : say('taxUsedBody', { used: tax.daysPresent, n: tax.thresholdDays, percent: Math.round(tax.percentUsed) }) + (top >= 90 && isThere(tax.countryCode) ? ` ${say('taxLeave')}` : ''),
+        sound: true,
+        data: { type: 'tax-threshold', code: tax.countryCode, threshold: top },
+      },
+      trigger: null,
+    });
   }
 }
 

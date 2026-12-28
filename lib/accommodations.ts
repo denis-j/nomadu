@@ -1,4 +1,5 @@
 import * as Crypto from 'expo-crypto';
+import type { SQLiteDatabase } from 'expo-sqlite';
 import { getDatabase } from './database';
 import { localIsNewer } from './syncTime';
 import { localChanged } from './syncTrigger';
@@ -144,16 +145,16 @@ function planFromRows(row: PlanRow, options: OptionRow[]): LocalAccommodation {
   };
 }
 
-async function loadOptions(accommodationId: number): Promise<OptionRow[]> {
-  const db = await getDatabase();
+async function loadOptions(accommodationId: number, tx?: SQLiteDatabase): Promise<OptionRow[]> {
+  const db = tx ?? (await getDatabase());
   return db.getAllAsync<OptionRow>(
     'SELECT * FROM accommodation_options WHERE accommodation_id = ? ORDER BY sort_order ASC, id ASC',
     [accommodationId],
   );
 }
 
-async function loadRow(stopSyncId: string): Promise<PlanRow | null> {
-  const db = await getDatabase();
+async function loadRow(stopSyncId: string, tx?: SQLiteDatabase): Promise<PlanRow | null> {
+  const db = tx ?? (await getDatabase());
   return db.getFirstAsync<PlanRow>('SELECT * FROM accommodations WHERE sync_id = ?', [stopSyncId]);
 }
 
@@ -205,11 +206,19 @@ export async function getAccommodationsForJourney(journeyId: number): Promise<Ma
 /**
  * Store a whole plan: the row is upserted by sync id, options are matched
  * by id and updated in place, gone ones are removed. One function for every
- * transition, so no path can forget an option.
+ * transition, so no path can forget an option. In one transaction, or an edit
+ * and a pull at the same moment would mix their options.
+ *
+ * With `readAt`, the stamp of the row as it was read (null: there was none),
+ * only while it still has it: edited here in the meantime, the edit stays
+ * and goes out with the push.
  */
-async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = false): Promise<LocalAccommodation> {
-  const db = await getDatabase();
-  await db.runAsync(
+async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = false, readAt?: string | null): Promise<void> {
+  await (await getDatabase()).withExclusiveTransactionAsync((tx) => writePlanRows(tx, plan, updatedAt, followed, readAt));
+}
+
+async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, updatedAt: string, followed: boolean, readAt?: string | null): Promise<void> {
+  const { changes } = await db.runAsync(
     `INSERT INTO accommodations
        (sync_id, journey_sync_id, needed, status, check_in, check_out, requirements, selected_option_sync_id, booking, notes, updated_at, deleted, followed)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
@@ -225,7 +234,8 @@ async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = 
        notes = excluded.notes,
        updated_at = excluded.updated_at,
        deleted = 0,
-       followed = excluded.followed`,
+       followed = excluded.followed
+     ${readAt === undefined ? '' : 'WHERE accommodations.updated_at IS ?'}`,
     [
       plan.id,
       plan.journey_id,
@@ -239,11 +249,13 @@ async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = 
       plan.notes,
       updatedAt,
       followed ? 1 : 0,
+      ...(readAt === undefined ? [] : [readAt]),
     ],
   );
-  const row = (await loadRow(plan.id))!;
+  if (changes === 0) return;
+  const row = (await loadRow(plan.id, db))!;
 
-  const existing = await loadOptions(row.id);
+  const existing = await loadOptions(row.id, db);
   const keep = new Set(plan.options.map((o) => o.id));
   for (const o of existing) {
     if (!keep.has(o.sync_id)) await db.runAsync('DELETE FROM accommodation_options WHERE id = ?', [o.id]);
@@ -270,7 +282,6 @@ async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = 
       ],
     );
   }
-  return planFromRows(row, await loadOptions(row.id));
 }
 
 /** Is this plan part of a friend's trip followed here? Then it stays theirs. */
@@ -287,13 +298,13 @@ async function isFollowedTrip(journeySyncId: string): Promise<boolean> {
  */
 async function writeLocal(plan: AccommodationPlan): Promise<LocalAccommodation> {
   const followed = await isFollowedTrip(plan.journey_id);
-  const out = await writePlan(plan, nowIso(), followed);
+  await writePlan(plan, nowIso(), followed);
   if (followed) {
     const db = await getDatabase();
     await db.runAsync('UPDATE accommodations SET dirty = 1 WHERE sync_id = ?', [plan.id]);
   }
   localChanged();
-  return out;
+  return requirePlan(plan.id);
 }
 
 async function requirePlan(stopSyncId: string): Promise<LocalAccommodation> {
@@ -430,10 +441,12 @@ export async function upsertAccommodationFromCloud(remote: Omit<AccommodationFor
   if (remote.deleted) {
     if (existing) {
       const db = await getDatabase();
-      await db.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE id = ?', [remote.updated_at, existing.id]);
-      await db.runAsync('DELETE FROM accommodation_options WHERE accommodation_id = ?', [existing.id]);
+      await db.withExclusiveTransactionAsync(async (tx) => {
+        const { changes } = await tx.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE id = ? AND updated_at IS ?', [remote.updated_at, existing.id, existing.updated_at]);
+        if (changes > 0) await tx.runAsync('DELETE FROM accommodation_options WHERE accommodation_id = ?', [existing.id]);
+      });
     }
     return;
   }
-  await writePlan(remote, remote.updated_at);
+  await writePlan(remote, remote.updated_at, false, existing?.updated_at ?? null);
 }

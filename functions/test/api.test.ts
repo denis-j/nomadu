@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
 import { Timestamp, __get, __reset, __seed } from './fakeFirestore';
-import { serve } from '../src/agent';
+import { callApi, serve } from '../src/agent';
 
 // Pro and App Check have their own tests (access.test.ts); here every key's
 // account counts as paying.
@@ -377,12 +377,106 @@ describe('journeys and the list', () => {
 
 describe('the user\'s today', () => {
   test('follows the profile timezone, not the server clock', async () => {
-    const { userToday } = await import('../src/agent');
+    const { userToday } = await import('../src/userToday');
     // 23:30 UTC on 1 March: already 2 March in Bangkok, still 1 March in New York.
     const now = new Date(Date.UTC(2026, 2, 1, 23, 30));
     const ymd = (d: Date) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
     assert.equal(ymd(userToday('Asia/Bangkok', now)), '2026-3-2');
     assert.equal(ymd(userToday('America/New_York', now)), '2026-3-1');
     assert.equal(ymd(userToday('Not/AZone', now)), ymd(new Date(now.getFullYear(), now.getMonth(), now.getDate())));
+  });
+});
+
+describe('correcting a stay', () => {
+  const OPEN = { city: 'Lisbon', country: 'Portugal', country_code: 'PT', latitude: 38.7, longitude: -9.1, start_date: '2026-01-10', end_date: null, days: 1, deleted: false };
+  beforeEach(() => __seed('users/u1/trips/t1', OPEN));
+
+  test('one that is still going on stays open, whatever else changes', async () => {
+    const start = await call('PATCH', '/trips/t1', { body: { start_date: '2026-01-08' } });
+    assert.equal(start.status, 200);
+    assert.equal(start.body.start_date, '2026-01-08');
+    assert.equal(start.body.end_date, null);
+    assert.ok(start.body.days > 1, 'days run up to today');
+    const place = await call('PATCH', '/trips/t1', { body: { city: 'Porto', country: 'Portugal' } });
+    assert.equal(place.status, 200);
+    assert.deepEqual([place.body.city, place.body.end_date], ['Porto', null]);
+    assert.equal((await call('PATCH', '/trips/t1', { body: { start_date: '2026-01-09', end_date: null } })).body.end_date, null);
+  });
+
+  test('its days are counted up to the user\'s today, whatever is stored', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 14, 20) }); // the 15th in Bangkok
+    __seed('users/u1', { ...__get('users/u1'), timezone: 'Asia/Bangkok' });
+    assert.equal((await call('GET', '/trips')).body.trips[0].days, 6);
+    assert.equal((await call('GET', '/trips/t1')).body.days, 6);
+    assert.equal((await call('PATCH', '/trips/t1', { body: { city: 'Porto', country: 'Portugal' } })).body.days, 6);
+    const viaMcp = await callApi({ uid: 'u1', editTimeline: false }, 'GET', '/trips');
+    assert.equal((viaMcp.body.trips as { days: number }[])[0].days, 6);
+    __seed('users/u1/trips/t1', { ...OPEN, end_date: '2026-01-12', days: 3 });
+    assert.equal((await call('GET', '/trips')).body.trips[0].days, 3);
+  });
+
+  test('an end date still closes it, and a closed one keeps its end', async () => {
+    const closed = await call('PATCH', '/trips/t1', { body: { end_date: '2026-01-12' } });
+    assert.deepEqual([closed.body.end_date, closed.body.days], ['2026-01-12', 3]);
+    assert.equal((await call('PATCH', '/trips/t1', { body: { start_date: '2026-01-11' } })).body.end_date, '2026-01-12');
+  });
+
+  test('a new stay needs both dates, real ones that are not ahead', async () => {
+    const stay = (dates: object) => call('POST', '/trips', { body: { city: 'Lisbon', country: 'Portugal', ...dates } });
+    assert.equal((await stay({ start_date: '2026-01-01' })).status, 400);
+    assert.equal((await stay({ start_date: '2026-01-01', end_date: null })).status, 400);
+    assert.equal((await stay({ start_date: '2026-01-20', end_date: '2026-02-30' })).status, 400);
+    assert.equal((await stay({ start_date: '2025-13-01', end_date: '2026-01-02' })).status, 400);
+    assert.equal((await stay({ start_date: '2026-01-01', end_date: '2199-01-01' })).status, 400);
+    assert.equal((await stay({ start_date: '2026-01-01', end_date: '2026-01-02' })).status, 201);
+  });
+});
+
+describe('today, when nobody said a date', () => {
+  const stop = (id: string, country_code: string, longitude: number | null, start_date: string, end_date: string) => ({ sync_id: id, city: id, country: id, country_code, longitude, start_date, end_date });
+  const evening = new Date('2026-12-27T03:30:00Z'); // still the 26th in Los Angeles
+  const at = async (stops: any[], timezone: string | null, now = evening) => (await import('../src/userToday')).todayAt(stops, timezone, now);
+
+  test('is the day at the running stop, not in UTC and not where the phone last synced', async () => {
+    const trip = [stop('la', 'US', -118.2, '2026-12-20', '2026-12-26'), stop('sf', 'US', -122.4, '2026-12-27', '2026-12-30')];
+    assert.equal(await at(trip, 'America/Los_Angeles'), '2026-12-26');
+    assert.equal(await at(trip, null), '2026-12-26');
+    assert.equal(await at(trip, 'Europe/Berlin'), '2026-12-26');
+    const hanoi = [stop('hanoi', 'VN', 105.8, '2026-12-20', '2026-12-30')];
+    assert.equal(await at(hanoi, 'America/New_York', new Date('2026-12-26T18:00:00Z')), '2026-12-27');
+  });
+
+  test('in a country with several zones it is the clock of the place, also where that is far from the sun', async () => {
+    const day = (code: string, longitude: number, now: string, zone: string | null = null) => at([stop('x', code, longitude, '2026-01-01', '2027-12-31')], zone, new Date(now));
+    // Half past midnight there, the phone last heard of somewhere else.
+    assert.equal(await day('PT', -9.1, '2026-12-27T00:30:00Z', 'America/New_York'), '2026-12-27');
+    assert.equal(await day('ES', -3.7, '2026-12-26T23:30:00Z', 'Europe/Berlin'), '2026-12-27');
+    assert.equal(await day('CN', 104.1, '2026-12-26T16:30:00Z', 'Asia/Bangkok'), '2026-12-27');
+    assert.equal(await day('MX', -99.1, '2026-12-27T06:30:00Z'), '2026-12-27');
+    assert.equal(await day('US', -74, '2026-07-15T04:30:00Z'), '2026-07-15');
+    // The islands keep their own: still the evening before.
+    assert.equal(await day('PT', -25.7, '2026-12-27T00:30:00Z'), '2026-12-26');
+    assert.equal(await day('ES', -15.4, '2026-12-26T23:30:00Z'), '2026-12-26');
+  });
+
+  test('without a running stop it is the phone\'s day, and UTC only without that', async () => {
+    const later = [stop('hanoi', 'VN', 105.8, '2027-03-01', '2027-03-04')];
+    assert.equal(await at(later, 'America/Los_Angeles'), '2026-12-26');
+    assert.equal(await at(later, null), '2026-12-27');
+    assert.equal(await at([stop('x', '', null, '2026-12-01', '2026-12-30')], 'Not/AZone'), '2026-12-27');
+  });
+
+  test('an expense without a date lands on that day', async () => {
+    const day = (await import('../src/userToday')).todayAt([], 'Pacific/Kiritimati');
+    __seed('users/u1', { timezone: 'Pacific/Kiritimati' });
+    const made = await call('POST', '/journeys/j1/expenses', { body: { title: 'Dinner', amount: 60, currency: 'USD' } });
+    assert.equal(made.status, 201);
+    assert.equal(made.body.date, day);
+    const trip = await call('POST', '/journeys', { body: { title: 'Now', stops: [{ city: 'Hanoi', country: 'Vietnam', days: 2 }] } });
+    assert.equal(trip.body.stops[0].start_date, day);
+  });
+
+  test('a stop date that does not exist is refused, not replaced by today', async () => {
+    assert.equal((await call('POST', '/journeys', { body: { title: 'X', stops: [{ city: 'Hanoi', country: 'Vietnam', start_date: '2027-02-30', days: 2 }] } })).status, 400);
   });
 });

@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
-import { ActionSheetIOS, Alert } from 'react-native';
+import { Alert } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { showActionSheet } from '../lib/actionSheet';
 import type { Journey } from '../lib/database';
 import { deleteJourneyWithDocuments } from '../lib/documents';
 import { inviteFriends, leaveTrip, stopSharing } from '../lib/shareActions';
@@ -27,7 +28,7 @@ export function useJourneyMenu(onChanged: () => void): (journey: Journey) => voi
     const options = followed
       ? [...(journey.shared_can_edit === 1 ? [rename] : []), leave, t('common.cancel')]
       : [invite, ...(journey.share_code ? [stop] : []), rename, remove, t('common.cancel')];
-    ActionSheetIOS.showActionSheetWithOptions(
+    showActionSheet(
       { options, destructiveButtonIndex: options.length - 2, cancelButtonIndex: options.length - 1, title: journey.title },
       (i) => {
         const choice = options[i];

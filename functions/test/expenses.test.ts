@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 import { Timestamp, __get, __reset, __seed } from './fakeFirestore';
 import { serve } from '../src/agent';
 import { expenseMirrorEntry, join, refreshMirrorExpense, setMemberCanEdit, share, updateSharedExpenseFor } from '../src/share';
-import { balances, equalShares, normalizeExpense, parseQuickEntry, rescaleShares, settleUp, totals } from '../../lib/expenseModel';
+import { balances, equalShares, guessCategory, isEqualSplit, keptShares, normalizeExpense, openBalances, parseQuickEntry, rescaleShares, settleUp, totals, tripTotals } from '../../lib/expenseModel';
+import { amountText, parseAmount } from '../../lib/amounts';
+import { errorText } from '../../lib/i18n/errorText';
+import { activeLanguage, setActiveLanguage } from '../../lib/i18n/locale';
 
 process.env.ENTITLEMENT_MODE = 'off';
 
@@ -108,6 +111,153 @@ describe('splitting and settling', () => {
     assert.throws(() => normalizeExpense({ title: 'X', amount: 10, currency: 'EUR', date: '2026-02-30' }), /date/);
     const patched = normalizeExpense({ amount: 20 }, e);
     assert.deepEqual(patched.shares, [{ traveller_id: 'me', amount: 10 }, { traveller_id: 'anna', amount: 10 }]);
+  });
+
+  test('the price is found among other numbers', () => {
+    const cases: [string, string, number, string][] = [
+      ['2 Bier 8,50€', '2 Bier', 8.5, 'EUR'],
+      ['Abendessen für 2 60€', 'Abendessen für 2', 60, 'EUR'],
+      ['Dinner for 2 100€', 'Dinner for 2', 100, 'EUR'],
+      ['Dinner 60 for 2', 'Dinner for 2', 60, 'THB'],
+      ['7-Eleven 45', '7-Eleven', 45, 'THB'],
+      ['Zug 14:30 25€', 'Zug 14:30', 25, 'EUR'],
+      ['Zug 14.30 Uhr 25', 'Zug 14.30 Uhr', 25, 'THB'],
+      ['Hotel 120 3 nights', 'Hotel 3 nights', 120, 'THB'],
+      ['Miete 1 200', 'Miete', 1200, 'THB'],
+      ['Miete 12.000.000 VND', 'Miete', 12_000_000, 'VND'],
+      ['Taxi 300 baht', 'Taxi', 300, 'THB'],
+      // The price first, then a count, a date or a name with a number.
+      ['Miete 800 Januar 2026', 'Miete Januar 2026', 800, 'THB'],
+      ['Miete Januar 2026 800', 'Miete Januar 2026', 800, 'THB'],
+      ['Miete 800 5. Januar 2026', 'Miete 5. Januar 2026', 800, 'THB'],
+      ['Visa 1900 2026', 'Visa 2026', 1900, 'THB'],
+      ['Massage 300 60 Minuten', 'Massage 60 Minuten', 300, 'THB'],
+      ['Hostel 300 1 Woche', 'Hostel 1 Woche', 300, 'THB'],
+      ['Hostel 300 2 weeks', 'Hostel 2 weeks', 300, 'THB'],
+      ['Roller 3000 1 Monat', 'Roller 1 Monat', 3000, 'THB'],
+      ['Bier 160 2 Stück', 'Bier 2 Stück', 160, 'THB'],
+      ['Dinner 60 2 beers', 'Dinner 2 beers', 60, 'THB'],
+      ['Dinner 60, 2 beers', 'Dinner, 2 beers', 60, 'THB'],
+      ['Dinner 40 January 5', 'Dinner January 5', 40, 'THB'],
+      ['Lunch 300 table 4', 'Lunch table 4', 300, 'THB'],
+      ['Tisch 4 120€', 'Tisch 4', 120, 'EUR'],
+      // With words in between.
+      ['Lunch 300 with 2 friends', 'Lunch with 2 friends', 300, 'THB'],
+      ['Taxi 15 mit 3 Leuten', 'Taxi mit 3 Leuten', 15, 'THB'],
+      ['Dinner 60 split in 3', 'Dinner split in 3', 60, 'THB'],
+      ['Dinner 60 und 2 Bier', 'Dinner und 2 Bier', 60, 'THB'],
+      ['Taxi 200 nach Soi 11', 'Taxi nach Soi 11', 200, 'THB'],
+      ['Museum 30 (2 adults)', 'Museum (2 adults)', 30, 'THB'],
+      ['Bier 160 für uns 2', 'Bier für uns 2', 160, 'THB'],
+      ['Dinner 42 mit Anna und 3 anderen', 'Dinner mit Anna und 3 anderen', 42, 'THB'],
+      ['Hostel 300 Bett 4', 'Hostel Bett 4', 300, 'THB'],
+      ['SIM 299 mit 30 GB', 'SIM mit 30 GB', 299, 'THB'],
+      ['Apartment 800 27. bis 30.12.', 'Apartment 27. bis 30.12', 800, 'THB'],
+      ['Roller 200 am 3. Tag', 'Roller am 3. Tag', 200, 'THB'],
+      ['Roller 200 x 3', 'Roller x 3', 200, 'THB'],
+      ['60 Dinner 2 Bier', 'Dinner 2 Bier', 60, 'THB'],
+      // And the price last, as before.
+      ['2 Bier 45', '2 Bier', 45, 'THB'],
+      ['2 Bier 2030', '2 Bier', 2030, 'THB'],
+      ['2 Zimmer 90', '2 Zimmer', 90, 'THB'],
+      ['3 nights hotel 180', '3 nights hotel', 180, 'THB'],
+      ['2 tickets for 30', '2 tickets for', 30, 'THB'],
+      ['Hotel 5 80', 'Hotel 5', 80, 'THB'],
+      ['Museum 2 Erwachsene 30', 'Museum 2 Erwachsene', 30, 'THB'],
+      ['Bus 42 3,50', 'Bus 42', 3.5, 'THB'],
+      // Even when it is smaller than the count or the name before it.
+      ['Benzin 95 60', 'Benzin 95', 60, 'THB'],
+      ['Route 66 Burger 15', 'Route 66 Burger', 15, 'THB'],
+      ['Zimmer 204 45', 'Zimmer 204', 45, 'THB'],
+      ['10 Eier 3', '10 Eier', 3, 'THB'],
+      ['20 Bier 15 mit Trinkgeld', '20 Bier mit Trinkgeld', 15, 'THB'],
+      ['SIM 30 GB 12', 'SIM 30 GB', 12, 'THB'],
+      ['Cocktails 2 für 15', 'Cocktails 2 für', 15, 'THB'],
+      ['Miete 1 000 000 VND', 'Miete', 1_000_000, 'VND'],
+      ['Kaffee 1.250 KWD', 'Kaffee', 1.25, 'KWD'],
+    ];
+    for (const [line, title, amount, currency] of cases) assert.deepEqual(parseQuickEntry(line, 'THB'), { title, amount, currency }, line);
+    assert.equal(parseQuickEntry('7-Eleven', 'THB'), null);
+    assert.equal(parseQuickEntry('Zug 14:30', 'THB'), null);
+  });
+
+  test('one rule for typed amounts, and the field text reads back', () => {
+    for (const [text, n] of [['12.000.000', 12_000_000], ['1,240', 1240], ['1.240', 1240], ['12,5', 12.5], ['12.50', 12.5], ['1.200,50', 1200.5], ['1,200.50', 1200.5], ['1 200', 1200], ['0,125', 0.13], ['5,', 5], ['-5', -5]] as const) assert.equal(parseAmount(text), n, text);
+    assert.equal(parseAmount(' '), null);
+    // Dinars are printed with three decimals.
+    for (const [text, n] of [['1.250', 1.25], ['5,250', 5.25], ['1250', 1250]] as const) assert.equal(parseAmount(text, 'KWD'), n, text);
+    assert.equal(parseAmount('1.250', 'EUR'), 1250);
+    assert.equal(parseAmount('abc'), 'abc');
+    assert.equal(parseAmount('1.200.50'), '1.200.50');
+    const before = activeLanguage();
+    try {
+      for (const lang of ['de', 'en'] as const) {
+        setActiveLanguage(lang);
+        assert.equal(amountText(12.5), lang === 'de' ? '12,5' : '12.5');
+        for (const n of [0.5, 12.5, 1240, 1234.56, 12_000_000]) assert.equal(parseAmount(amountText(n)), n);
+      }
+    } finally {
+      setActiveLanguage(before);
+    }
+  });
+
+  test('yen are split in whole ones, and nothing is lost', () => {
+    assert.deepEqual(equalShares(1000, ['a', 'b', 'c'], 'JPY').map((s) => s.amount), [334, 333, 333]);
+    assert.deepEqual(equalShares(1000.5, ['a', 'b'], 'JPY').map((s) => s.amount), [500.25, 500.25]);
+    const e = normalizeExpense({ title: 'Pho', amount: 100_000, currency: 'VND', split_among: ['a', 'b', 'c'] }, null, { today: '2026-11-02' });
+    assert.deepEqual(e.shares.map((s) => s.amount), [33_334, 33_333, 33_333]);
+    assert.deepEqual(rescaleShares([{ traveller_id: 'a', amount: 700 }, { traveller_id: 'b', amount: 300 }], 3335, 'JPY').map((s) => s.amount), [2335, 1000]);
+    // Stored by an older app: still valid, and not a debt of a third of a yen.
+    const old = { amount: 1000, currency: 'JPY', paid_by: 'a', shares: equalShares(1000, ['a', 'b', 'c']), deleted: false };
+    assert.equal(normalizeExpense({ title: 'New' }, { ...e, ...old }).shares, old.shares);
+    assert.deepEqual(settleUp([old]).map((x) => x.amount), [333, 333]);
+  });
+
+  test('an unequal split survives an edit, and scales with the amount', () => {
+    const e = { amount: 100, currency: 'EUR', shares: [{ traveller_id: 'a', amount: 70 }, { traveller_id: 'b', amount: 30 }] };
+    assert.equal(keptShares(e, 100, 'EUR'), e.shares);
+    assert.deepEqual(keptShares(e, 200, 'EUR').map((s) => s.amount), [140, 60]);
+    assert.equal(isEqualSplit(e.shares), false);
+    // The odd cent of an equal split is not a proportion to blow up.
+    assert.deepEqual(keptShares({ amount: 10, currency: 'EUR', shares: equalShares(10, ['a', 'b', 'c']) }, 1000, 'EUR').map((s) => s.amount), [333.34, 333.33, 333.33]);
+  });
+
+  test('a big number in dong does not hide a debt in euros', () => {
+    const list = [
+      { amount: 500_000, currency: 'VND', paid_by: 'me', shares: [], deleted: false },
+      { amount: 90, currency: 'EUR', paid_by: 'anna', shares: equalShares(90, ['me', 'anna']), deleted: false },
+      { amount: 10, currency: 'EUR', paid_by: 'me', shares: [], deleted: false },
+    ];
+    assert.deepEqual(tripTotals(list).map((s) => s.currency), ['EUR', 'VND']);
+    assert.deepEqual(openBalances(list, 'me').map((b) => [b.currency, b.net]), [['EUR', -45]]);
+    // Even in the currency that leads, open in another one: not settled.
+    const more = [...list, { ...list[0] }, { ...list[0] }];
+    assert.equal(tripTotals(more)[0].currency, 'VND');
+    assert.deepEqual(openBalances(more, 'me').map((b) => b.currency), ['EUR']);
+    assert.deepEqual(openBalances([list[0]], 'me'), []);
+  });
+
+  test('the category goes by whole words, in both languages', () => {
+    const cases = { Abendessen: 'food', Kaffee: 'drinks', Supermarkt: 'groceries', Zug: 'transport', Spaghetti: 'food', 'Barcelona Card': 'other', Businesslunch: 'food', '7-Eleven': 'groceries', 'Taxi to the airport': 'transport', Beers: 'drinks', 'Eintritt Schloss': 'activity', 'Street food': 'food', Busfahrt: 'transport', Bustour: 'transport', Zugfahrt: 'transport', Hotelkosten: 'stay', Seafood: 'food', Surfing: 'activity', Museumsticket: 'activity', Bootstour: 'activity', Stadtführung: 'activity' };
+    for (const [title, category] of Object.entries(cases)) assert.equal(guessCategory(title), category, title);
+  });
+
+  test('a refusal says why, in German too', () => {
+    const before = activeLanguage();
+    setActiveLanguage('de');
+    try {
+      assert.match(errorText(new Error("You have reached today's limit for this feature (20 per day). It resets at midnight UTC."), 'x'), /20 pro Tag/);
+      assert.match(errorText(new Error('score must be between 0 and 10.'), 'x'), /zwischen 0 und 10/);
+      assert.match(errorText(new Error('rating 9 is above rating_scale 5. Send rating_scale: 10 for a 10-point platform.'), 'x'), /zwischen 0 und 5/);
+    } finally {
+      setActiveLanguage(before);
+    }
+  });
+
+  test('takes a rent in dong or rupiah, and still refuses nonsense', () => {
+    assert.equal(normalizeExpense({ title: 'Rent', amount: 12_000_000, currency: 'VND', date: '2026-11-02' }).amount, 12_000_000);
+    assert.equal(normalizeExpense({ title: 'Rent', amount: 155_000_000, currency: 'IDR', date: '2026-11-02' }).amount, 155_000_000);
+    assert.throws(() => normalizeExpense({ title: 'X', amount: 2_000_000_000, currency: 'VND' }), /implausibly large/);
   });
 });
 
@@ -223,7 +373,43 @@ describe('expenses on a shared trip', () => {
     const entry = (__get('shared_journeys/j1') as any).expenses['exp-1'];
     assert.deepEqual(expenseMirrorEntry('exp-1', own), entry);
     await rejects(updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent({ paid_by: 'zoe', updated_at: '2026-09-04T10:00:00Z' }) }), 'invalid-argument');
-    await rejects(updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent({ stop_id: 'elsewhere', updated_at: '2026-09-04T10:00:00Z' }) }), 'not-found');
+    assert.deepEqual(await updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent({ stop_id: 'elsewhere', updated_at: '2026-09-04T10:00:00Z' }) }), { ok: true, stale: false });
+    assert.equal((__get('users/owner/expenses/exp-1') as any).stop_id, null);
+  });
+
+  test('one without a date is today\'s, where the trip is right now', async (t) => {
+    await sharedWithAnna();
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 2, 20) }); // the 3rd in Hanoi
+    assert.deepEqual(await updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent({ date: undefined }) }), { ok: true, stale: false });
+    assert.equal((__get('users/owner/expenses/exp-1') as any).date, '2026-11-03');
+  });
+
+  test('an expense of a stop that was removed stays editable and deletable', async () => {
+    __seed('users/owner/expenses/exp-1', owned({ stop_id: 'gone' }));
+    await sharedWithAnna();
+    const edit = (extra: Record<string, unknown>) => updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent({ stop_id: 'gone', ...extra }) });
+    assert.deepEqual(await edit({ title: 'Dinner 2' }), { ok: true, stale: false });
+    assert.equal((__get('users/owner/expenses/exp-1') as any).title, 'Dinner 2');
+    assert.equal((__get('users/owner/expenses/exp-1') as any).stop_id, 'gone');
+    assert.deepEqual(await edit({ deleted: true, updated_at: '2026-09-04T10:00:00Z' }), { ok: true, stale: false });
+    assert.equal((__get('shared_journeys/j1') as any).expenses['exp-1'], undefined);
+  });
+
+  test('what was split with someone who left can still be changed and deleted', async () => {
+    const split = (id: string) => ({ paid_by: id, shares: [{ traveller_id: id, amount: 10 }, { traveller_id: 'me', amount: 10 }] });
+    __seed('users/owner/expenses/exp-1', owned({ amount: 20, ...split('t-carl') }));
+    __seed('users/owner/expenses/exp-2', owned({ amount: 20, ...split('t-carl') }));
+    await sharedWithAnna();
+    const edit = (extra: Record<string, unknown>) => updateSharedExpenseFor('anna', { journeyId: 'j1', expense: sent(extra) });
+    assert.deepEqual(await edit({ title: 'Renamed', ...split('t-carl') }), { ok: true, stale: false });
+    assert.equal((__get('users/owner/expenses/exp-1') as any).title, 'Renamed');
+    assert.deepEqual(await edit({ id: 'exp-2', deleted: true, ...split('t-carl') }), { ok: true, stale: false });
+    assert.equal((__get('shared_journeys/j1') as any).expenses['exp-2'], undefined);
+    // Entered offline before the phone heard that a member had left.
+    assert.deepEqual(await edit({ id: 'exp-3', ...split('member-j1-carl') }), { ok: true, stale: false });
+    await rejects(edit({ id: 'exp-4', ...split('member-j2-carl') }), 'invalid-argument');
+    // Deleting never fails on who it names.
+    assert.deepEqual(await edit({ id: 'exp-3', deleted: true, updated_at: '2026-09-04T10:00:00Z', ...split('nobody') }), { ok: true, stale: false });
   });
 
   test('an older edit is stale; deleting leaves the mirror', async () => {

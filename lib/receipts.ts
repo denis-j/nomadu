@@ -74,7 +74,7 @@ export function receiptImageUri(doc: JourneyDocument | null | undefined): string
   return doc && isImageMime(doc.mime) ? documentUri(doc.file_name) : null;
 }
 
-/** Gone with its expense, here and in the cloud. */
+/** Gone with its expense, here and in the cloud. Read again first: its upload may have finished since the page loaded it. */
 export async function removeReceipt(doc: JourneyDocument, journeySyncId: string | null): Promise<void> {
-  await deleteDocumentEverywhere(doc, journeySyncId);
+  await deleteDocumentEverywhere((await getJourneyDocument(doc.id)) ?? doc, journeySyncId);
 }

@@ -16,6 +16,8 @@ const KNOWN: [RegExp, string][] = [
   [/^Not your trip|^Only the owner/, 'ownerOnly'],
   [/not on this trip|No such option/, 'notOnTrip'],
   [/(?:activity|expense) is gone/, 'entryGone'],
+  [/limit for this feature \((\d+) per day/, 'dailyLimit'],
+  [/must be (?:a whole number )?between 0 and (\d+)|is above rating_scale (\d+)/, 'outOfRange'],
   [/at most (\d+) activities/, 'maxActivities'],
   [/at most (\d+) expenses/, 'maxExpenses'],
   [/[Aa]t most (\d+) options/, 'maxOptions'],
@@ -24,7 +26,7 @@ const KNOWN: [RegExp, string][] = [
   [/payment card number/, 'cardNumber'],
   [/needs a currency|ISO 4217/, 'needsCurrency'],
   [/needs an amount|must be more than 0/, 'needsAmount'],
-  [/cannot be negative|implausibly large/, 'amountInvalid'],
+  [/cannot be negative|implausibly large|must be a number\./, 'amountInvalid'],
   [/shares add up|appears twice in the shares/, 'sharesSum'],
   [/needs a (?:title|name)/, 'needsName'],
   [/must be (?:a|an http\(s\)) URL|not a link we can open/, 'badLink'],
@@ -39,7 +41,7 @@ const KNOWN: [RegExp, string][] = [
   [/^Camera access is off/, 'cameraOff'],
   [/^Your data could not be deleted/, 'dataNotDeleted'],
   [/^Your data was deleted but/, 'accountStillOpen'],
-  [/offline|[Nn]etwork (?:request failed|error)/, 'offline'],
+  [/offline|[Nn]etwork (?:request failed|error)|^Failed to get documents? from server/, 'offline'],
 ];
 
 /**
@@ -51,7 +53,8 @@ export function errorText(err: unknown, fallback: string): string {
   const message = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   for (const [pattern, key] of KNOWN) {
     const match = message.match(pattern);
-    if (match) return translate(`errors.${key}`, match[1] ? { n: match[1] } : undefined);
+    const n = match?.[1] ?? match?.[2];
+    if (match) return translate(`errors.${key}`, n ? { n } : undefined);
   }
   return activeLanguage() === 'en' && /^[A-Z][^_]*\s[^_]*$/.test(message) ? message : fallback;
 }

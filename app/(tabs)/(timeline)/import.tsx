@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,17 +17,20 @@ import { FloatingBubbles } from '../../../components/FloatingBubbles';
 import { Flag } from '../../../components/Flag';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import {
   commitImport,
   getExistingTripsForDedup,
   importFromImage,
+  isSameStay,
   takePendingImportImages,
+  withoutRepeats,
   type ImportCandidate,
   type ImportResult,
 } from '../../../lib/tripImport';
 import { track } from '../../../lib/analytics';
 import { EmptyState } from '../../../components/EmptyState';
-import { appLocale } from '../../../lib/i18n/locale';
+import { countDays, formatDayRange, formatMonthDay, formatMonthYear, fromYmd } from '../../../lib/days';
 import { errorText } from '../../../lib/i18n/errorText';
 
 const hasGlass = isLiquidGlassAvailable();
@@ -68,21 +70,10 @@ export default function ImportScreen() {
     };
   }, []);
 
-  const cancelAndClose = useCallback(() => {
-    cancelledRef.current = true;
-    router.back();
-  }, [router]);
-
-  const handleClose = useCallback(() => {
-    if (step === 'parsing' || step === 'committing') {
-      Alert.alert(t('tlImport.cancelImportTitle'), t('tlImport.cancelImportBody'), [
-        { text: t('tlImport.keepGoing'), style: 'cancel' },
-        { text: t('common.cancel'), style: 'destructive', onPress: cancelAndClose },
-      ]);
-      return;
-    }
-    cancelAndClose();
-  }, [step, cancelAndClose]);
+  const close = useDiscardGuard(images.length > 0 && (step !== 'review' || candidates.length > 0), {
+    saving: step === 'committing',
+    text: { title: t('tlImport.cancelImportTitle'), body: t('tlImport.cancelImportBody'), keep: t('tlImport.keepGoing'), discard: t('common.cancel') },
+  });
 
   const runParsing = useCallback(async (picked: PickedImage[]) => {
     setStep('parsing');
@@ -102,7 +93,7 @@ export default function ImportScreen() {
       // The request itself cannot be aborted, but once the sheet is gone its
       // result is dropped and no further images are sent.
       if (cancelledRef.current) return;
-      allCandidates.push(...cs);
+      allCandidates.push(...withoutRepeats(cs, allCandidates));
       allResults.push(result);
       setProgress((prev) =>
         prev.map((p) =>
@@ -157,7 +148,7 @@ export default function ImportScreen() {
       // brief success then close. If the sheet was already swiped away,
       // router.back() would pop the screen underneath it instead.
       setTimeout(() => {
-        if (!cancelledRef.current) router.back();
+        close();
         setTimeout(() => {
           showToast(inserted === 1 ? t('comp.importAddedOne') : t('comp.importAdded', { n: inserted }));
         }, 300);
@@ -167,7 +158,7 @@ export default function ImportScreen() {
       showToast(t('comp.importFailed', { msg: errorText(err, t('settings.tryAgain')) }), 'error');
       if (!cancelledRef.current) setStep('review');
     }
-  }, [candidates, router]);
+  }, [candidates, close]);
 
   const selectedCount = useMemo(() => candidates.filter((c) => c.selected).length, [candidates]);
 
@@ -188,7 +179,7 @@ export default function ImportScreen() {
       <Stack.Screen
         options={{
           headerLeft: () => (
-            <Pressable onPress={handleClose} hitSlop={12} accessibilityRole="button" accessibilityLabel={t('tlImport.close')}>
+            <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel={t('tlImport.close')}>
               <Ionicons name="close" size={22} color={Colors.text} />
             </Pressable>
           ),
@@ -327,9 +318,8 @@ function ReviewStep({
       { title: string; sortKey: string; items: ImportCandidate[] }
     >();
     for (const c of candidates) {
-      const d = new Date(c.startDate);
-      const sortKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      const title = d.toLocaleDateString(appLocale(), { month: 'long', year: 'numeric' });
+      const sortKey = c.startDate.slice(0, 7);
+      const title = formatMonthYear(c.startDate);
       if (!map.has(sortKey)) map.set(sortKey, { title, sortKey, items: [] });
       map.get(sortKey)!.items.push(c);
     }
@@ -338,7 +328,7 @@ function ReviewStep({
       .map((s) => ({
         ...s,
         items: [...s.items].sort(
-          (a, b) => new Date(b.startDate).getTime() - new Date(a.startDate).getTime(),
+          (a, b) => b.startDate.localeCompare(a.startDate),
         ),
       }));
   }, [candidates]);
@@ -401,6 +391,7 @@ function ReviewStep({
                 {idx > 0 && <View style={reviewStyles.divider} />}
                 <CandidateRow
                   candidate={c}
+                  repeated={candidates.some((o) => o.id !== c.id && isSameStay(o, c))}
                   onToggle={() => onToggle(c.id)}
                   onRemove={() => onRemove(c.id)}
                 />
@@ -411,7 +402,7 @@ function ReviewStep({
       ))}
 
       <Text style={reviewStyles.footHint}>
-        Need to fix something? Add it now, then edit on the timeline.
+        {t('tlImport.fixHint')}
       </Text>
     </ScrollView>
   );
@@ -419,21 +410,21 @@ function ReviewStep({
 
 function CandidateRow({
   candidate,
+  repeated,
   onToggle,
   onRemove,
 }: {
   candidate: ImportCandidate;
+  /** The list holds this stay a second time, with another end date. */
+  repeated: boolean;
   onToggle: () => void;
   onRemove: () => void;
 }) {
   const { t, countryName } = useTranslation();
-  const start = new Date(candidate.startDate);
-  const end = candidate.endDate ? new Date(candidate.endDate) : null;
-  const fmtShort = (d: Date) => d.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
-  const dateRange = end ? `${fmtShort(start)} – ${fmtShort(end)}` : `${fmtShort(start)} – ${t('tlImport.present')}`;
-  const days = end
-    ? Math.max(1, Math.round((end.getTime() - start.getTime()) / 86_400_000) + 1)
-    : null;
+  const start = candidate.startDate;
+  const end = candidate.endDate;
+  const dateRange = end ? formatDayRange(start, end) : `${formatMonthDay(start)} – ${t('tlImport.present')}`;
+  const days = end ? Math.max(1, countDays(fromYmd(start), fromYmd(end))) : null;
   const dup = candidate.duplicateOfTripId !== null;
   const isActive = !end;
 
@@ -465,11 +456,13 @@ function CandidateRow({
           {countryName(candidate.country)} · {dateRange}
           {dup && t('tlImport.alreadyInTimeline')}
         </Text>
+        {repeated && (
+          <Text style={[rowStyles.meta, dup && rowStyles.dimmed]}>{t('tlImport.listedTwice')}</Text>
+        )}
       </View>
       {days !== null && (
         <View style={rowStyles.daysWrap}>
-          <Text style={[rowStyles.daysValue, dup && rowStyles.dimmed]}>{days}</Text>
-          <Text style={[rowStyles.daysUnit, dup && rowStyles.dimmed]}>d</Text>
+          <Text style={[rowStyles.daysValue, dup && rowStyles.dimmed]}>{t('comp.daysShort', { n: days })}</Text>
         </View>
       )}
       <Pressable onPress={onRemove} hitSlop={10} style={rowStyles.removeBtn} accessibilityRole="button" accessibilityLabel={t('tlImport.removeTrip')}>
@@ -571,7 +564,6 @@ const rowStyles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   daysValue: { fontSize: FontSize.title3, fontWeight: '700', color: Colors.text, fontVariant: ['tabular-nums'] },
-  daysUnit: { ...Typography.caption, fontWeight: '600' },
   removeBtn: { padding: 4, marginLeft: 2 },
 });
 

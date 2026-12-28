@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, Paths } from 'expo-file-system';
 import { forgetPendingDeletes } from './documentSync';
-import { getMeta, setMeta, wipeLocalDatabase } from './database';
+import { stashDocuments } from './documentStash';
+import { OWNER_KEY, getMeta, setMeta, wipeLocalDatabase } from './database';
 import { resetPrefetchCaches } from './prefetch';
 import { resetSyncState } from './sync';
 import { clearBadgeProgress } from './badges';
@@ -23,10 +24,9 @@ import { resetProfileCache } from './profile';
  * SQLite is one database per install, not per account, and the sync pushes
  * whatever it finds there. Without an owner, signing into a second account
  * uploaded the first account's trips, visas, journeys and documents into it.
- * The owner is stored next to the data (not in AsyncStorage) so the two can
- * never disagree.
+ * The owner is stored next to the data (OWNER_KEY in app_meta, not in
+ * AsyncStorage) so the two can never disagree.
  */
-const OWNER_KEY = 'owner_uid';
 
 /**
  * Device state that describes the previous account's data but is not keyed
@@ -50,6 +50,8 @@ let pending: { uid: string; promise: Promise<boolean> } | null = null;
  * - This account owns it: nothing to do.
  * - Another account owns it: it is wiped. That account's copy lives in its
  *   own cloud collections, and sign-out pushes it once more on the way out.
+ *   Documents are the exception, most never leave the phone: those are set
+ *   aside for that account and come back with it (lib/documentStash.ts).
  *
  * Concurrent callers for the same uid share one run, so the sync and the
  * prefetch cannot both decide on their own. Resolves to true when data was
@@ -69,7 +71,15 @@ async function claim(uid: string): Promise<boolean> {
   const owner = await getMeta(OWNER_KEY);
   if (owner === uid) return false;
   const wipe = owner !== null;
-  if (wipe) await wipeLocalData();
+  if (wipe) {
+    try {
+      await stashDocuments(owner);
+    } catch (err) {
+      // Not a reason to show the new account the old one's data.
+      reportError(err, 'local-owner:stash');
+    }
+    await wipeLocalData();
+  }
   await setMeta(OWNER_KEY, uid);
   return wipe;
 }
