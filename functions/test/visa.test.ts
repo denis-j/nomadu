@@ -380,7 +380,11 @@ describe('what a planned stop says about the visa', () => {
     const t = (key: string, p: Record<string, string | number> = {}) => `${key}${JSON.stringify(p)}`;
     const said = along(vietnam, { visas: [evisa()] });
     const text = (i: number, full?: boolean) => stopVisaText(said[i]!, vietnam[i].end_date, t, full).split('{')[0];
-    assert.deepEqual([text(0), text(1), text(1, true), text(4)], ['tripVisa.until', 'tripVisa.left', 'tripVisa.until', 'tripVisa.over']);
+    assert.deepEqual([text(0), text(1), text(4)], ['tripVisa.untilShort', 'tripVisa.left', 'tripVisa.overShort']);
+    assert.deepEqual([text(0, true), text(1, true), text(4, true)], ['tripVisa.until', 'tripVisa.until', 'tripVisa.over']);
+    // Tight on the first stop already: the days matter more than the date.
+    const tight = (end: string) => stopVisaText(say(stop('VN', '2027-01-11', end), { visas: [evisa()] })!, end, t).split('{')[0];
+    assert.deepEqual([tight('2027-04-05'), tight('2027-04-09')], ['tripVisa.left', 'tripVisa.untilShort']);
   });
 
   test('a visa that is missing is said as such, visited before or not', () => {

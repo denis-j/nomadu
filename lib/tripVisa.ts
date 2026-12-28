@@ -210,7 +210,11 @@ export function visasAlongTrip(stops: Stop[], { trips, visas, citizenshipCode }:
   });
 }
 
-/** "Visa until Apr 9 · 54 days left after": the words for a stop's card and its sheet. */
+/**
+ * The words for a stop. Its card has room for one fact: "Visa until Apr 9" on
+ * the first stop of a stay, "Visa: 40 days left" from then on or when it gets
+ * tight. The sheet (`full`) says both.
+ */
 export function stopVisaText(v: StopVisa, stopEnd: string, t: (key: string, params?: Record<string, string | number>) => string, full = false): string {
   if (v.kind === 'needed') return t('visa.statusVisaNeeded');
   if (v.kind === 'valid' || !v.until) return t('tripVisa.valid');
@@ -218,7 +222,7 @@ export function stopVisaText(v: StopVisa, stopEnd: string, t: (key: string, para
   if (v.none) return t('tripVisa.none', { what });
   const date = v.until.slice(0, 4) === stopEnd.slice(0, 4) ? formatMonthDay(v.until) : formatDay(v.until);
   const days = v.days === 1 ? t('tripVisa.day') : t('tripVisa.days', { n: v.days });
-  if (v.kind === 'over') return t('tripVisa.over', { what, date, days });
-  if (v.days === 0) return t('tripVisa.lastDay', { what });
-  return v.first || full ? t('tripVisa.until', { what, date, days }) : t('tripVisa.left', { what, days });
+  if (v.kind === 'over') return full ? t('tripVisa.over', { what, date, days }) : t('tripVisa.overShort', { what, date, n: v.days });
+  if (full) return v.days === 0 ? t('tripVisa.lastDay', { what }) : t('tripVisa.until', { what, date, days });
+  return v.days === 0 || (v.first && v.status === 'ok') ? t('tripVisa.untilShort', { what, date }) : t('tripVisa.left', { what, days });
 }
