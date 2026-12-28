@@ -18,3 +18,32 @@ index 2e6e2a1..1af52c0 100644
                      onLoaded(drawable)
                  }
  
+diff --git a/node_modules/react-native-screens/ios/RNSScreen.mm b/node_modules/react-native-screens/ios/RNSScreen.mm
+index 1c44762..76f66a1 100644
+--- a/node_modules/react-native-screens/ios/RNSScreen.mm
++++ b/node_modules/react-native-screens/ios/RNSScreen.mm
+@@ -808,21 +808,9 @@ - (void)notifyTransitionProgress:(double)progress closing:(BOOL)closing goingFor
+ #endif
+ }
+ 
+-- (void)willMoveToWindow:(UIWindow *)newWindow
+-{
+-  if (@available(iOS 26, *)) {
+-    // In iOS 26, as soon as another screen appears in transition, it is interactable
+-    // To avoid glitches resulting from clicking buttons mid transition, we temporarily disable all interactions
+-    // Disabling interactions for parent navigation controller won't be enough in case of nested stack
+-    // Furthermore, a stack put inside a modal will exist in an entirely different hierarchy
+-
+-    // Use RNSViewInteractionManager util to find a suitable subtree to disable interations on,
+-    // starting from reactSuperview, because on Paper, self is not attached yet.
+-    if (![self isPresentedAsNativeModal]) {
+-      [RNSScreenView.viewInteractionManagerInstance disableInteractionsForSubtreeWith:self.reactSuperview];
+-    }
+-  }
+-}
++// Patched: no touch blocking while a transition runs. On iOS 26 this switched all
++// touches off until viewDidAppear, so a scroll started right after changing the page or
++// the tab was lost. Upstream removed the blocking too (gone in 4.31).
+ 
+ - (void)presentationControllerWillDismiss:(UIPresentationController *)presentationController
+ {
