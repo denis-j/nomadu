@@ -35,6 +35,11 @@ METALS = {
     'navy':    ((0.008, 0.028, 0.20), 0.22, 0.5),
     'wood':    ((0.30, 0.105, 0.035), 0.40, 1.4),
     'patina':  ((0.13, 0.50, 0.40), 0.36, 1.0),
+    'beer':    ((0.78, 0.23, 0.008), 0.16, 0.4),
+    'amber':   ((0.98, 0.42, 0.015), 0.16, 0.3),
+    'foam':    ((0.97, 0.95, 0.90), 0.50, 0.9),
+    'dough':   ((0.95, 0.66, 0.34), 0.36, 0.7),
+    'crust':   ((0.66, 0.23, 0.045), 0.30, 0.8),
 }
 
 
@@ -261,6 +266,27 @@ def arc_words(text, r, size, depth, mat, y, middle=math.pi / 2, spread=1.0, beve
         if c != ' ':
             out.append(words(c, size, depth, mat, at=(r * math.cos(mid), y, r * math.sin(mid)), rot=(0, (-math.pi / 2 if under else math.pi / 2) - mid, 0), bevel=bevel))
     return out
+
+
+def round_words(text, r, z, size, depth, mat, spread=1.0, middle=0.0, bevel=0.005, squash=1.0):
+    """Letters around an upright cylinder, read from the front; `squash` is its depth over its width."""
+    wide = {'I': 0.55, 'M': 1.2, 'W': 1.3, ' ': 0.6, 'J': 0.8, 'L': 0.9}
+    steps = [wide.get(c, 1.0) * size * 0.78 * spread / r for c in text]
+    a, out = middle - sum(steps) / 2, []
+    for c, w in zip(text, steps):
+        m = a + w / 2
+        a += w
+        if c != ' ':
+            out.append(words(c, size, depth, mat, at=(r * math.sin(m), -r * squash * math.cos(m), z), rot=(0, 0, math.atan2(squash * math.sin(m), math.cos(m))), bevel=bevel))
+    return out
+
+
+def label(text, at, w, h, inside, trim='gold', size=0.15, width=None):
+    """A small enamel plate with the name."""
+    x, y, z = at
+    return [plate(oval(w, h, 36, 5), 0.07, trim, at=(x, y, z), bevel=0.016),
+            plate(oval(w - 0.035, h - 0.030, 36, 5), 0.05, inside, at=(x, y - 0.025, z), bevel=0.008),
+            words(text, size, 0.045, trim, at=(x, y - 0.053, z - 0.003), spacing=1.1, width=width)]
 
 
 def leaf(length, width, mat, at, turn, lean=0.0, thick=0.35, detail=2):
