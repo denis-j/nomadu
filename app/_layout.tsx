@@ -20,6 +20,7 @@ import { Colors, sheetBackground, sheetWithHeader } from '../constants/colors';
 import { initMonitoring, reportError, setMonitoringUser } from '../lib/monitoring';
 import { setAnalyticsUser, trackScreen } from '../lib/analytics';
 import { startAuthRecovery } from '../lib/authRecovery';
+import { stackEvents } from '../lib/stackEvents';
 // Defines the background location task. It has to exist as soon as the JS
 // starts: when iOS wakes the app for a move, the update is handed to the task
 // right away, and the definition used to wait until the map screen or the
@@ -127,7 +128,7 @@ function RootNavigator() {
   }, [user, authLoading, segments, onboardingDone, isPro, subLoading, subCheckedFor]);
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
+    <Stack screenListeners={stackEvents} screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(auth)" />
       <Stack.Screen name="(onboarding)" />
       <Stack.Screen name="(tabs)" />

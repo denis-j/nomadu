@@ -13,14 +13,14 @@ import { Screen, ScreenStack } from 'react-native-screens';
  * begins: the block moves there, and the page scrolls at once.
  *
  * The library dropped the block in 4.26, which comes with Expo SDK 56. Then this
- * file and `freeTouches` in the layouts can go.
+ * file can go, and `transitionStart` in `lib/stackEvents.ts`.
  */
 const needed = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 
 let release: (() => void) | null = null;
 
-/** For the `screenListeners` of a stack. */
-export const freeTouches = { transitionStart: () => release?.() };
+/** For the `transitionStart` of every stack (`lib/stackEvents.ts`). */
+export const freeTouches = () => release?.();
 
 export function TouchRelease() {
   const [turn, setTurn] = useState(0);

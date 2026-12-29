@@ -3,6 +3,7 @@ import { useSegments } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 import AnimatedGradientBackground from '../../components/animated-gradient-background';
 import { OnboardingProgress } from '../../components/OnboardingProgress';
+import { stackEvents } from '../../lib/stackEvents';
 
 const TOTAL_STEPS = 5;
 
@@ -41,6 +42,7 @@ export default function OnboardingLayout() {
       <AnimatedGradientBackground colorSets={SHARED_GRADIENT_COLORS} duration={4000} />
 
       <Stack
+        screenListeners={stackEvents}
         screenOptions={{
           headerShown: false,
           gestureEnabled: false,

@@ -1,9 +1,9 @@
 import { Stack } from 'expo-router/stack';
-import { freeTouches } from '../../../components/TouchRelease';
+import { stackEvents } from '../../../lib/stackEvents';
 
 export default function MapStack() {
   return (
-    <Stack screenListeners={freeTouches}>
+    <Stack screenListeners={stackEvents}>
       <Stack.Screen
         name="index"
         options={{ headerShown: false }}
