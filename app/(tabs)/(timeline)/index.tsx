@@ -19,6 +19,7 @@ import { Host, Menu, Button as ExpoUIButton, Image as ExpoUIImage } from '@expo/
 import * as Haptics from 'expo-haptics';
 import { useTrips } from '../../../hooks/useTrips';
 import { TripCard } from '../../../components/TripCard';
+import { DaysBadge, listCardStyles } from '../../../components/ListCard';
 import { pickImportImages, setPendingImportImages } from '../../../lib/tripImport';
 import { takePendingUnlock } from '../../../lib/badges';
 import { BadgeUnlockOverlay } from '../../../components/BadgeUnlockOverlay';
@@ -244,6 +245,9 @@ function CountryGroupCard({
     ? `${fmtShort(earliest)} – ${fmtShort(latestEnd)}`
     : `${fmtShort(earliest)} – ${t('comp.present')}`;
 
+  // In the order they were travelled, like the dates below; the items are newest first.
+  const cities = [...new Set(group.items.map(({ trip }) => trip.city).reverse())].join(', ');
+
   const GroupShell = hasGlass ? GlassView : View;
 
   return (
@@ -266,22 +270,21 @@ function CountryGroupCard({
             ? { glassEffectStyle: 'regular' as const, style: groupStyles.header }
             : { style: [groupStyles.header, groupStyles.headerFallback] })}
         >
-          <View style={groupStyles.headerTop}>
+          <View style={listCardStyles.top}>
             <Flag code={group.countryCode} size={22} />
-            <View style={groupStyles.headerRight}>
+            <View style={listCardStyles.topRight}>
               <View style={groupStyles.countChip}>
                 <Text style={groupStyles.countChipText}>
                   {t('timeline.stops', { count: group.items.length })}
                 </Text>
               </View>
-              <View style={groupStyles.daysBadge}>
-                <Text style={groupStyles.daysText}>{t('comp.daysShort', { n: group.totalDays })}</Text>
-              </View>
+              <DaysBadge label={t('comp.daysShort', { n: group.totalDays })} />
             </View>
           </View>
-          <Text style={groupStyles.country}>{countryName(group.country)}</Text>
+          <Text style={listCardStyles.title}>{countryName(group.country)}</Text>
+          <Text style={listCardStyles.subtitle} numberOfLines={1}>{cities}</Text>
           <View style={groupStyles.headerBottom}>
-            <Text style={groupStyles.dates}>{dateRange}</Text>
+            <Text style={listCardStyles.meta}>{dateRange}</Text>
             {isActive && <View style={groupStyles.activeDot} />}
             <View style={{ flex: 1 }} />
             <Ionicons
@@ -357,28 +360,15 @@ const groupStyles = StyleSheet.create({
     borderWidth: 0,
   },
   header: {
+    ...listCardStyles.shell,
     flex: 1,
-    borderRadius: 14,
-    padding: 14,
     marginBottom: 6,
     marginTop: 2,
-    overflow: 'hidden',
   },
   headerFallback: {
     backgroundColor: Colors.surface,
     borderWidth: 1,
     borderColor: Colors.border,
-  },
-  headerTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
   },
   countChip: {
     backgroundColor: Colors.accent + '20',
@@ -391,30 +381,9 @@ const groupStyles = StyleSheet.create({
     fontWeight: '600',
     color: Colors.accent,
   },
-  daysBadge: {
-    backgroundColor: Colors.primary + '18',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  daysText: {
-    ...Typography.bodySmall,
-    fontWeight: '700',
-    color: Colors.primary,
-  },
-  country: {
-    ...Typography.bodyLarge,
-    fontWeight: '600',
-    marginBottom: 2,
-  },
   headerBottom: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 6,
-  },
-  dates: {
-    ...Typography.bodySmall,
-    color: Colors.textTertiary,
   },
   activeDot: {
     width: 6,
