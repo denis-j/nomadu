@@ -17,7 +17,8 @@ import {
 import { Colors } from '../constants/colors';
 import { useGlbUri } from '../hooks/useGlbUri';
 
-// Country-code → GLB module. Add new badges here as you create the assets.
+// Country-code → GLB module. Add new badges here as you create the assets,
+// scripts/badges builds them.
 const COUNTRY_BADGES: Record<string, number> = {
   TH: require('../assets/glb/thailand.glb'),
   VN: require('../assets/glb/vietnam.glb'),
@@ -29,6 +30,18 @@ const COUNTRY_BADGES: Record<string, number> = {
   JP: require('../assets/glb/japan.glb'),
   MX: require('../assets/glb/mexico.glb'),
   PT: require('../assets/glb/portugal.glb'),
+  DE: require('../assets/glb/germany.glb'),
+  FR: require('../assets/glb/france.glb'),
+  GR: require('../assets/glb/greece.glb'),
+  GB: require('../assets/glb/unitedkingdom.glb'),
+  NL: require('../assets/glb/netherlands.glb'),
+  HR: require('../assets/glb/croatia.glb'),
+  TR: require('../assets/glb/turkey.glb'),
+  EG: require('../assets/glb/egypt.glb'),
+  MA: require('../assets/glb/morocco.glb'),
+  US: require('../assets/glb/usa.glb'),
+  BR: require('../assets/glb/brazil.glb'),
+  AU: require('../assets/glb/australia.glb'),
 };
 
 export function hasCountryBadge(countryCode: string | null | undefined): boolean {
@@ -140,6 +153,18 @@ const BADGE_IMAGES: Record<string, number> = {
   JP: require('../assets/badges/jp.webp'),
   MX: require('../assets/badges/mx.webp'),
   PT: require('../assets/badges/pt.webp'),
+  DE: require('../assets/badges/de.webp'),
+  FR: require('../assets/badges/fr.webp'),
+  GR: require('../assets/badges/gr.webp'),
+  GB: require('../assets/badges/gb.webp'),
+  NL: require('../assets/badges/nl.webp'),
+  HR: require('../assets/badges/hr.webp'),
+  TR: require('../assets/badges/tr.webp'),
+  EG: require('../assets/badges/eg.webp'),
+  MA: require('../assets/badges/ma.webp'),
+  US: require('../assets/badges/us.webp'),
+  BR: require('../assets/badges/br.webp'),
+  AU: require('../assets/badges/au.webp'),
 };
 
 interface CountryBadge3DPreviewProps {

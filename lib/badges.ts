@@ -2,7 +2,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // ─── Available badges (extend as new GLB models are added to assets/glb/) ────
 
-export type BadgeCountryCode = 'TH' | 'VN' | 'IT' | 'ES' | 'PL' | 'ID' | 'CN' | 'JP' | 'MX' | 'PT';
+export type BadgeCountryCode =
+  | 'TH' | 'VN' | 'IT' | 'ES' | 'PL' | 'ID' | 'CN' | 'JP' | 'MX' | 'PT'
+  | 'DE' | 'FR' | 'GR' | 'GB' | 'NL' | 'HR' | 'TR' | 'EG' | 'MA' | 'US' | 'BR' | 'AU';
 
 export interface BadgeInfo {
   code: BadgeCountryCode;
@@ -21,6 +23,18 @@ export const BADGE_LIBRARY: BadgeInfo[] = [
   { code: 'PT', name: 'Portugal',  flag: '🇵🇹' },
   { code: 'JP', name: 'Japan',     flag: '🇯🇵' },
   { code: 'MX', name: 'Mexico',    flag: '🇲🇽' },
+  { code: 'DE', name: 'Germany',        flag: '🇩🇪' },
+  { code: 'FR', name: 'France',         flag: '🇫🇷' },
+  { code: 'GR', name: 'Greece',         flag: '🇬🇷' },
+  { code: 'GB', name: 'United Kingdom', flag: '🇬🇧' },
+  { code: 'NL', name: 'Netherlands',    flag: '🇳🇱' },
+  { code: 'HR', name: 'Croatia',        flag: '🇭🇷' },
+  { code: 'TR', name: 'Turkey',         flag: '🇹🇷' },
+  { code: 'EG', name: 'Egypt',          flag: '🇪🇬' },
+  { code: 'MA', name: 'Morocco',        flag: '🇲🇦' },
+  { code: 'US', name: 'United States',  flag: '🇺🇸' },
+  { code: 'BR', name: 'Brazil',         flag: '🇧🇷' },
+  { code: 'AU', name: 'Australia',      flag: '🇦🇺' },
 ];
 
 export function hasBadge(countryCode: string | null | undefined): boolean {

@@ -1021,6 +1021,8 @@ const topStyles = StyleSheet.create({
 function BadgesSection({ visitedCodes }: { visitedCodes: Set<string> }) {
   const { t, countryName } = useTranslation();
   const earned = BADGE_LIBRARY.filter((b) => visitedCodes.has(b.code));
+  // Earned ones first, like in the gallery.
+  const sorted = [...earned, ...BADGE_LIBRARY.filter((b) => !visitedCodes.has(b.code))];
   return (
     <View style={badgeStyles.section}>
       <Pressable
@@ -1045,7 +1047,7 @@ function BadgesSection({ visitedCodes }: { visitedCodes: Set<string> }) {
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={badgeStyles.row}
       >
-        {BADGE_LIBRARY.map((b) => {
+        {sorted.map((b) => {
           const isEarned = visitedCodes.has(b.code);
           return (
             <Pressable

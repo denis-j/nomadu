@@ -32,6 +32,9 @@ METALS = {
     'orange':  ((0.95, 0.27, 0.02), 0.28, 0.5),
     'yellow':  ((0.98, 0.66, 0.05), 0.28, 0.5),
     'stone':   ((0.80, 0.62, 0.38), 0.36, 1.4),
+    'navy':    ((0.008, 0.028, 0.20), 0.22, 0.5),
+    'wood':    ((0.30, 0.105, 0.035), 0.40, 1.4),
+    'patina':  ((0.13, 0.50, 0.40), 0.36, 1.0),
 }
 
 
@@ -227,6 +230,72 @@ def group(objects, at=(0, 0, 0), rot=(0, 0, 0), scale=1.0):
     return objects
 
 
+# ─── Flat things that face the front ──────────────────────────────────────────
+
+FACE = (math.pi / 2, 0, 0)  # turns a lathe so that its +Z looks at the viewer
+
+
+def hoop(r, w, mat, at=(0, 0, 0), rot=(0, 0, 0), flat=1.0, n=48, seg=8):
+    return tube([(r * math.cos(TAU * i / n), 0, r * math.sin(TAU * i / n)) for i in range(n)], w, mat, at=at, rot=rot, closed=True, steps=1, seg=seg, flat=flat)
+
+
+def disc(r, depth, mat, at=(0, 0, 0), edge=0.015, seg=56, dome=0.0):
+    d, edge = depth / 2, min(edge, depth * 0.4)
+    top = [(r * math.cos(t), d + dome * math.sin(t)) for t in (0.35, 0.75, 1.15)] if dome else []
+    return lathe([(0, -d), (r - edge, -d), (r, -d + edge), (r, d - edge), (r - edge, d)] + top + [(0, d + dome)], mat, at=at, rot=FACE, seg=seg)
+
+
+def star(r, inner=0.40, n=5, turn=0.0):
+    return [((r if i % 2 == 0 else r * inner) * math.cos(math.pi / 2 + turn + math.pi * i / n), (r if i % 2 == 0 else r * inner) * math.sin(math.pi / 2 + turn + math.pi * i / n)) for i in range(2 * n)]
+
+
+def arc_words(text, r, size, depth, mat, y, middle=math.pi / 2, spread=1.0, bevel=0.005):
+    """Letters along a circle: over the top, or along the bottom when `middle` is below."""
+    wide = {'I': 0.55, 'M': 1.2, 'W': 1.3, ' ': 0.6, 'J': 0.8, 'L': 0.9}
+    steps = [wide.get(c, 1.0) * size * 0.78 * spread / r for c in text]
+    under = math.sin(middle) < 0
+    a, out = (-sum(steps) / 2 if under else sum(steps) / 2), []
+    for c, w in zip(text, steps):
+        mid = middle + a + (w / 2 if under else -w / 2)
+        a += w if under else -w
+        if c != ' ':
+            out.append(words(c, size, depth, mat, at=(r * math.cos(mid), y, r * math.sin(mid)), rot=(0, (-math.pi / 2 if under else math.pi / 2) - mid, 0), bevel=bevel))
+    return out
+
+
+def leaf(length, width, mat, at, turn, lean=0.0, thick=0.35, detail=2):
+    """A leaf that starts at `at` and points along the angle `turn` in the front plane."""
+    d = Vector((math.cos(turn), -math.sin(lean), math.sin(turn)))
+    return ball(1, mat, at=Vector(at) + d * length / 2, scale=(width / 2, width / 2 * thick, length / 2), rot=(0, math.pi / 2 - turn, 0), detail=detail)
+
+
+def laurel(r, start, end, mat, y, n=9, length=0.17, width=0.07, berry=None):
+    """A branch along a circle with leaves on both sides."""
+    out = [tube([(r * math.cos(start + (end - start) * i / 8), y, r * math.sin(start + (end - start) * i / 8)) for i in range(9)], 0.014, mat, steps=1, seg=6)]
+    way = 1 if end > start else -1
+    for i in range(n):
+        a = start + (end - start) * (i + 0.5) / n
+        p = (r * math.cos(a), y, r * math.sin(a))
+        for s in (-1, 1):
+            out.append(leaf(length * (1 - 0.35 * i / n), width, mat, p, a + way * math.pi / 2 + s * 0.55, lean=0.25))
+        if berry and i % 2:
+            out.append(ball(0.024, berry, at=(p[0], y - 0.03, p[2]), detail=1))
+    return out
+
+
+def loft(sections, mat, at=(0, 0, 0), rot=(0, 0, 0), smooth=50, caps=True):
+    """A skin over rings of points, all with the same number of them."""
+    bm = bmesh.new()
+    rings = [[bm.verts.new(p) for p in ring] for ring in sections]
+    n = len(rings[0])
+    for a, b in zip(rings, rings[1:]):
+        for j in range(n):
+            bm.faces.new((a[j], a[(j + 1) % n], b[(j + 1) % n], b[j]))
+    if caps:
+        bm.faces.new(rings[0]); bm.faces.new(rings[-1])
+    return add(bm, mat, at=at, rot=rot, smooth=smooth)
+
+
 # ─── What several badges share ────────────────────────────────────────────────
 
 GROUND = -0.56  # the top of the plinth
@@ -366,7 +435,7 @@ def drop_hidden(mesh, rays=48):
     bm.to_mesh(mesh); bm.free()
 
 
-def finish(path, size=1024):
+def finish(path, size=1024, fit=1.86, lift=0.05):
     bpy.ops.object.select_all(action='DESELECT')
     parts = [o for o in bpy.context.scene.objects if o.type == 'MESH']
     for o in parts:
@@ -380,8 +449,8 @@ def finish(path, size=1024):
     # towards the camera and would sit on the name below it.
     vs = [v.co.copy() for v in ob.data.vertices]
     lo = Vector([min(v[i] for v in vs) for i in range(3)]); hi = Vector([max(v[i] for v in vs) for i in range(3)])
-    k = 1.86 / max(hi - lo)
-    ob.data.transform(Matrix.Translation((0, 0, 0.05)) @ Matrix.Scale(k, 4) @ Matrix.Translation(-(lo + hi) / 2))
+    k = fit / max(hi - lo)
+    ob.data.transform(Matrix.Translation((0, 0, lift)) @ Matrix.Scale(k, 4) @ Matrix.Translation(-(lo + hi) / 2))
     before = len(ob.data.polygons)
     drop_hidden(ob.data)
     bpy.ops.object.mode_set(mode='EDIT')
@@ -460,12 +529,12 @@ def photograph(path, angles=(0,), size=700, tilt=6, samples=48, light='studio.ex
         bpy.ops.render.render(write_still=True)
 
 
-def run(build):
-    """blender -b -P japan.py -- draft <png> | glb <out.glb>"""
+def run(build, fit=1.86, lift=0.05):
+    """blender -b -P japan.py -- draft <png> | glb <out.glb>, then node pack.mjs <out.glb>"""
     mode, out = sys.argv[sys.argv.index('--') + 1:][:2]
     reset()
     build()
     if mode == 'draft':
         draft(out, (0, 35, 180))
     else:
-        finish(out)
+        finish(out, fit=fit, lift=lift)
