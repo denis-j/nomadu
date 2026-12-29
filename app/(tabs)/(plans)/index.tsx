@@ -23,7 +23,7 @@ import { Typography, FontSize } from '../../../constants/typography';
 import { parseDate, type Journey } from '../../../lib/database';
 import { daysOnTheRoad, splitJourneys } from '../../../lib/tripPhase';
 import { useJourneyMenu } from '../../../hooks/useJourneyMenu';
-import { TripPoster, useWidePosterSize } from '../../../components/TripPoster';
+import { TripPoster, useTripPosterWidth } from '../../../components/TripPoster';
 import { Flag } from '../../../components/Flag';
 import { listCardStyles } from '../../../components/ListCard';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -176,7 +176,7 @@ export default function JourneysScreen() {
   // Over once the last day is: those move down into the album, by themselves.
   const { ahead, past } = splitJourneys(journeys);
   const openMenu = useJourneyMenu(refresh);
-  const wideSize = useWidePosterSize();
+  const posterWidth = useTripPosterWidth(past.length > 1);
 
   const openAlbum = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -249,7 +249,7 @@ export default function JourneysScreen() {
                 )}
               </View>
               {past.length === 1 ? (
-                <TripPoster journey={past[0]} {...wideSize} onLongPress={openMenu} />
+                <TripPoster journey={past[0]} width={posterWidth} onLongPress={openMenu} />
               ) : (
                 <ScrollView
                   horizontal
@@ -257,11 +257,11 @@ export default function JourneysScreen() {
                   style={styles.bleed}
                   contentContainerStyle={styles.bleedContent}
                   decelerationRate="fast"
-                  snapToInterval={POSTER_WIDTH + POSTER_GAP}
+                  snapToInterval={posterWidth + POSTER_GAP}
                   snapToAlignment="start"
                 >
                   {past.slice(0, ALBUM_ROW).map((j) => (
-                    <TripPoster key={j.id} journey={j} onLongPress={openMenu} />
+                    <TripPoster key={j.id} journey={j} width={posterWidth} onLongPress={openMenu} />
                   ))}
                 </ScrollView>
               )}
