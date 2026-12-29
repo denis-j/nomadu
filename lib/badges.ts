@@ -4,7 +4,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type BadgeCountryCode =
   | 'TH' | 'VN' | 'IT' | 'ES' | 'PL' | 'ID' | 'CN' | 'JP' | 'MX' | 'PT'
-  | 'DE' | 'FR' | 'GR' | 'GB' | 'NL' | 'HR' | 'TR' | 'EG' | 'MA' | 'US' | 'BR' | 'AU';
+  | 'DE' | 'FR' | 'GR' | 'GB' | 'NL' | 'HR' | 'TR' | 'EG' | 'MA' | 'US' | 'BR' | 'AU'
+  | 'CZ' | 'MY' | 'PH';
 
 export interface BadgeInfo {
   code: BadgeCountryCode;
@@ -35,6 +36,9 @@ export const BADGE_LIBRARY: BadgeInfo[] = [
   { code: 'US', name: 'United States',  flag: '🇺🇸' },
   { code: 'BR', name: 'Brazil',         flag: '🇧🇷' },
   { code: 'AU', name: 'Australia',      flag: '🇦🇺' },
+  { code: 'CZ', name: 'Czech Republic', flag: '🇨🇿' },
+  { code: 'MY', name: 'Malaysia',       flag: '🇲🇾' },
+  { code: 'PH', name: 'Philippines',    flag: '🇵🇭' },
 ];
 
 export function hasBadge(countryCode: string | null | undefined): boolean {

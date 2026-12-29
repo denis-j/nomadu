@@ -42,6 +42,9 @@ const COUNTRY_BADGES: Record<string, number> = {
   US: require('../assets/glb/usa.glb'),
   BR: require('../assets/glb/brazil.glb'),
   AU: require('../assets/glb/australia.glb'),
+  CZ: require('../assets/glb/czechia.glb'),
+  MY: require('../assets/glb/malaysia.glb'),
+  PH: require('../assets/glb/philippines.glb'),
 };
 
 export function hasCountryBadge(countryCode: string | null | undefined): boolean {
@@ -165,6 +168,9 @@ const BADGE_IMAGES: Record<string, number> = {
   US: require('../assets/badges/us.webp'),
   BR: require('../assets/badges/br.webp'),
   AU: require('../assets/badges/au.webp'),
+  CZ: require('../assets/badges/cz.webp'),
+  MY: require('../assets/badges/my.webp'),
+  PH: require('../assets/badges/ph.webp'),
 };
 
 interface CountryBadge3DPreviewProps {
