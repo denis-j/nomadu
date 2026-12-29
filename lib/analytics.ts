@@ -11,11 +11,14 @@
  * goal, but never which country or city. Session replay and touch
  * autocapture stay off: they would record location history on screen.
  *
+ * Anyone can switch it off in Settings. Then PostHog is not even started.
+ *
  * Off until `EXPO_PUBLIC_POSTHOG_KEY` is set, and off in development so
  * test runs do not pollute the numbers. Like the Sentry DSN, the project
  * key is a write-only ingest key and is meant to ship in the bundle.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import PostHog from 'posthog-react-native';
 
 const KEY = process.env.EXPO_PUBLIC_POSTHOG_KEY ?? '';
@@ -53,6 +56,21 @@ export type AnalyticsEvent =
   | { name: 'expense_added'; props: { source: 'quick' | 'form' | 'receipt' } };
 
 let client: PostHog | null = null;
+let currentUid: string | null = null;
+
+/**
+ * Switched off in Settings. Kept on the phone and by us, not only by PostHog:
+ * its own opt-out is forgotten on `reset()`, which every sign-out calls.
+ */
+const OFF_KEY = '@analytics_off';
+let off: boolean | null = null;
+const choiceRead = AsyncStorage.getItem(OFF_KEY)
+  .then((stored) => stored === '1')
+  // Unreadable: rather count nothing than ignore a "no".
+  .catch(() => true)
+  .then((stored) => {
+    off ??= stored;
+  });
 
 function posthog(): PostHog | null {
   if (!analyticsEnabled) return null;
@@ -69,31 +87,51 @@ function posthog(): PostHog | null {
   return client;
 }
 
-export function track(event: AnalyticsEvent): void {
-  try {
-    posthog()?.capture(event.name, 'props' in event ? event.props : undefined);
-  } catch {
+/** Nothing is sent, and PostHog not started, before the choice is known. */
+function whenOn(send: (ph: PostHog) => void): void {
+  choiceRead.then(() => {
+    if (off) return;
+    const ph = posthog();
+    if (ph) send(ph);
+  }).catch(() => {
     // Analytics never gets to break the app.
+  });
+}
+
+export async function getAnalyticsOn(): Promise<boolean> {
+  await choiceRead;
+  return !off;
+}
+
+export function setAnalyticsOn(on: boolean): void {
+  off = !on;
+  AsyncStorage.setItem(OFF_KEY, on ? '0' : '1').catch(() => {});
+  if (!on) {
+    client?.optOut().catch(() => {});
+    return;
   }
+  whenOn((ph) => {
+    // The account may have changed while it was off.
+    ph.reset();
+    ph.optIn().catch(() => {});
+    if (currentUid) ph.identify(currentUid);
+  });
+}
+
+export function track(event: AnalyticsEvent): void {
+  whenOn((ph) => ph.capture(event.name, 'props' in event ? event.props : undefined));
 }
 
 /** A screen by its route, e.g. "/(tabs)/(plans)/[id]", never with its ids filled in. */
 export function trackScreen(route: string): void {
-  try {
-    posthog()?.screen(route);
-  } catch {
-    // ignore
-  }
+  whenOn((ph) => ph.screen(route));
 }
 
 /** Signed in: tie the anonymous onboarding to the account. Signed out: start over. */
 export function setAnalyticsUser(uid: string | null): void {
-  try {
-    const ph = posthog();
-    if (!ph) return;
+  currentUid = uid;
+  whenOn((ph) => {
     if (uid) ph.identify(uid);
     else ph.reset();
-  } catch {
-    // ignore
-  }
+  });
 }

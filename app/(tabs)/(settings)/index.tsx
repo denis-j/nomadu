@@ -14,6 +14,7 @@ import { useSubscription } from '../../../hooks/useSubscription';
 import { usePassport } from '../../../hooks/usePassport';
 import { useCloudRefresh } from '../../../hooks/useCloudRefresh';
 import { useNotificationPermission } from '../../../hooks/useNotificationPermission';
+import { getAnalyticsOn, setAnalyticsOn } from '../../../lib/analytics';
 import { deleteAccount } from '../../../lib/auth';
 import { clearAllTravelData, startRealtimeSync } from '../../../lib/sync';
 import { useSync } from '../../../contexts/SyncContext';
@@ -47,6 +48,10 @@ export default function SettingsScreen() {
   const router = useRouter();
   const [fixedResidence, setFixedResidence] = useState(true);
   const [isClearing, setIsClearing] = useState(false);
+  const [statisticsOn, setStatisticsOn] = useState(true);
+  useEffect(() => {
+    getAnalyticsOn().then(setStatisticsOn);
+  }, []);
 
   const readResidence = useCallback(() => {
     if (user) {
@@ -327,6 +332,21 @@ export default function SettingsScreen() {
             <Ionicons name="chevron-forward" size={18} color={Colors.textTertiary} />
           </View>
         </Pressable>
+        <View style={styles.separator} />
+        <View style={styles.row}>
+          <View style={styles.rowContent}>
+            <Text style={styles.rowLabel}>{t('settings.statistics')}</Text>
+            <Text style={styles.rowDescription}>{t('settings.statisticsDesc')}</Text>
+          </View>
+          <Switch
+            value={statisticsOn}
+            onValueChange={(on) => {
+              setStatisticsOn(on);
+              setAnalyticsOn(on);
+            }}
+            accessibilityLabel={t('settings.statistics')}
+          />
+        </View>
       </Glass>
 
       {/* Subscription */}
