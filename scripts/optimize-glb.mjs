@@ -25,7 +25,7 @@
  * for a gentler pass if a new model loses too much shape).
  */
 
-import { readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,7 +44,8 @@ import {
 import { MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
 
-const GLB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'glb');
+const SCRIPTS = dirname(fileURLToPath(import.meta.url));
+const GLB_DIR = resolve(SCRIPTS, '..', 'assets', 'glb');
 
 const DEFAULTS = { triangles: 20000, texture: 512, quality: 82 };
 
@@ -81,7 +82,10 @@ const { triangles: budget, texture: texTarget, quality } = parseArgs(process.arg
 await MeshoptSimplifier.ready;
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
 
-const files = readdirSync(GLB_DIR).filter((f) => f.endsWith('.glb')).sort();
+// A badge built in scripts/badges comes out finished, reducing it again would
+// only blur its baked textures.
+const isBuilt = (file) => existsSync(join(SCRIPTS, 'badges', file.replace(/\.glb$/, '.py')));
+const files = readdirSync(GLB_DIR).filter((f) => f.endsWith('.glb') && !isBuilt(f)).sort();
 let before = 0;
 let after = 0;
 let touched = 0;
