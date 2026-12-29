@@ -20,6 +20,7 @@ import { Colors, sheetBackground, sheetWithHeader } from '../constants/colors';
 import { initMonitoring, reportError, setMonitoringUser } from '../lib/monitoring';
 import { setAnalyticsUser, trackScreen } from '../lib/analytics';
 import { startAuthRecovery } from '../lib/authRecovery';
+import { useOneTap } from '../lib/oneTap';
 import { stackEvents } from '../lib/stackEvents';
 // Defines the background location task. It has to exist as soon as the JS
 // starts: when iOS wakes the app for a move, the update is handed to the task
@@ -70,6 +71,7 @@ function RootNavigator() {
   const { isPro, loading: subLoading, checkedFor: subCheckedFor } = useSubscription(user?.uid ?? null);
   const { onboardingDone } = useOnboarding();
   const router = useRouter();
+  useOneTap();
   const segments = useSegments();
 
   // The route pattern ("(tabs)/(plans)/[id]"), never a trip or city id.

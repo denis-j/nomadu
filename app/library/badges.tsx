@@ -72,7 +72,6 @@ export default function BadgeLibraryScreen() {
             <BadgeShowcase
               items={sorted.map((b) => ({ ...b, earnedOn: firstDays.get(b.code) ?? null }))}
               width={width}
-              onOpen={open}
             />
           </View>
         )}

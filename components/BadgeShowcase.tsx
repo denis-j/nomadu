@@ -1,5 +1,5 @@
-import { memo, useMemo, useRef, useState } from 'react';
-import { Animated, Image, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Image, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -42,29 +42,52 @@ const CAMERA_Z = (STAGE_H / PER_UNIT) * (FOCAL_LENGTH / 24);
 const FLOOR = (STAGE_H / 2 - SHELF_Y) / PER_UNIT;
 
 /**
- * The cabinet: every badge on one long shelf, to swipe along. The earned ones
+ * The cabinet: every badge on one long shelf, to swipe or tap along. The earned ones
  * stand there in 3D, the others are pale outlines waiting for their country.
  *
  * All of it is a single 3D stage, and only the badges around the middle are
  * loaded: an engine per badge would cost about 42 MB each.
  */
-export function BadgeShowcase({ items, width, onOpen }: { items: ShowcaseItem[]; width: number; onOpen: (code: string) => void }) {
+export function BadgeShowcase({ items, width }: { items: ShowcaseItem[]; width: number }) {
   const { t, countryName } = useTranslation();
   // Written by the scroll view, read each frame on the render thread.
   const position = useSharedValue(0);
   const [scrollX] = useState(() => new Animated.Value(0));
   const [index, setIndex] = useState(0);
   const current = useRef(0);
+  const scroller = useRef<ScrollView>(null);
+  // Two, because iOS cancels the touch as soon as it becomes a drag.
+  const touched = useRef(false);
+  const dragged = useRef(false);
+  const rest = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shown = items[index];
+
+  // A tap stops a shelf that is still moving, wherever it is, and iOS does not
+  // snap then. So once it lies still with no finger on it, it is put right.
+  const settle = () => {
+    clearTimeout(rest.current);
+    rest.current = setTimeout(() => {
+      const off = Math.abs(position.value - Math.round(position.value));
+      if (!touched.current && !dragged.current && off > 0.01) scroller.current?.scrollTo({ x: current.current * STEP, animated: true });
+    }, 150);
+  };
+  useEffect(() => () => clearTimeout(rest.current), []);
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const at = e.nativeEvent.contentOffset.x / STEP;
     position.value = at;
+    settle();
     const next = Math.max(0, Math.min(items.length - 1, Math.round(at)));
     if (next === current.current) return;
     current.current = next;
     Haptics.selectionAsync();
     setIndex(next);
+  };
+
+  // A neighbour comes to the middle, the one in the middle makes way for the next.
+  const onTap = (i: number) => {
+    const to = i === current.current ? Math.min(i + 1, items.length - 1) : i;
+    scroller.current?.scrollTo({ x: to * STEP, animated: true });
   };
 
   return (
@@ -80,21 +103,26 @@ export function BadgeShowcase({ items, width, onOpen }: { items: ShowcaseItem[];
         </FilamentScene>
       </View>
       <Animated.ScrollView
+        ref={scroller}
         horizontal
         style={styles.stage}
         showsHorizontalScrollIndicator={false}
         snapToInterval={STEP}
         decelerationRate="fast"
         scrollEventThrottle={8}
+        onTouchStart={() => { touched.current = true; }}
+        onTouchEnd={() => { touched.current = false; settle(); }}
+        onTouchCancel={() => { touched.current = false; settle(); }}
+        onScrollBeginDrag={() => { dragged.current = true; }}
+        onScrollEndDrag={() => { dragged.current = false; settle(); }}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { x: scrollX } } }], { useNativeDriver: true, listener: onScroll })}
         contentContainerStyle={{ paddingHorizontal: (width - STEP) / 2 }}
       >
-        {items.map((item) => (
+        {items.map((item, i) => (
           <Pressable
             key={item.code}
             style={styles.place}
-            disabled={!item.earnedOn}
-            onPress={() => onOpen(item.code)}
+            onPress={() => onTap(i)}
             accessibilityLabel={countryName(item.name)}
           >
             {!item.earnedOn && <Image source={badgeImage(item.code)} style={styles.outline} />}
