@@ -523,7 +523,8 @@ const styles = StyleSheet.create({
   },
   mapOverlay: {
     position: 'absolute',
-    bottom: 12,
+    // Top, not bottom: Apple's logo on the map must stay visible.
+    top: 12,
     left: 16,
     borderRadius: 14,
     paddingHorizontal: 12,

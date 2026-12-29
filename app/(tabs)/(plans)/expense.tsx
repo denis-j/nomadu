@@ -225,7 +225,7 @@ const styles = StyleSheet.create({
   },
   heroPlate: {
     position: 'absolute',
-    bottom: 12,
+    top: 12,
     left: 16,
     borderRadius: 14,
     paddingHorizontal: 12,

@@ -1,4 +1,4 @@
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
@@ -84,9 +84,7 @@ export default function CityDetailScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <View
-        style={styles.content}
-      >
+      <ScrollView contentContainerStyle={styles.content}>
         {/* Hero Map */}
         {coordTrip?.latitude && coordTrip?.longitude && (
           <View style={styles.mapContainer}>
@@ -185,7 +183,7 @@ export default function CityDetailScreen() {
             })}
           </View>
         </View>
-      </View>
+      </ScrollView>
     </>
   );
 }
@@ -221,7 +219,8 @@ const styles = StyleSheet.create({
   },
   mapOverlay: {
     position: 'absolute',
-    bottom: 12,
+    // Top, not bottom: Apple's logo on the map must stay visible.
+    top: 12,
     left: 16,
     borderRadius: 14,
     paddingHorizontal: 12,
