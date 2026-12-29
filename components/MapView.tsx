@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
-import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
+import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
+import RNMapView, { Marker, PROVIDER_DEFAULT, type Region } from 'react-native-maps';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -29,11 +29,44 @@ interface CityMarker {
   tripId: number;
 }
 
+/** From the status bar down to the bottom edge of the row with Apple's logo. */
+const LOGO_ROW = 43;
+/** Apple hides its logo when the padding leaves less than about 100 points of the map free. */
+const FREE_HEIGHT = 150;
+
+/**
+ * Apple's logo and legal link have to stay visible, and top left the map has
+ * nothing else. Apple only knows "bottom left inside the padding", so the
+ * padding reaches from the bottom up to there, and beyond the top edge to
+ * leave enough height. appleLogoInsets and legalLabelInsets move them one
+ * step after Apple has: on a quick change of tabs they jumped between the
+ * bottom and the top.
+ *
+ * The map takes the middle of what the padding leaves free for its middle.
+ * `region` answers which one to ask for, so that a place ends up in the
+ * middle of the screen all the same.
+ */
+function logoOnTop(width: number, height: number, insets: { top: number; bottom: number }) {
+  const row = insets.top + LOGO_ROW;
+  const up = height / 2 - (row - FREE_HEIGHT / 2);
+  return {
+    // On top of the safe area, which the map counts itself.
+    padding: { top: LOGO_ROW - FREE_HEIGHT, left: 0, right: 0, bottom: Math.max(0, height - insets.bottom - row) },
+    region: ({ latitude, longitude, longitudeDelta }: Region): Region => {
+      const rad = Math.PI / 180;
+      const y = Math.log(Math.tan(Math.PI / 4 + (latitude * rad) / 2)) + ((up * longitudeDelta) / width) * rad;
+      // Flat, so the width alone decides how far out the map is.
+      return { latitude: Math.min(84, (2 * Math.atan(Math.exp(y)) - Math.PI / 2) / rad), longitude, latitudeDelta: 0.01, longitudeDelta };
+    },
+  };
+}
+
 interface MapViewProps {
   trips: Trip[];
 }
 
 export function MapView({ trips }: MapViewProps) {
+  const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const mapRef = useRef<RNMapView>(null);
   const markerRefs = useRef<Map<string, any>>(new Map());
@@ -110,22 +143,20 @@ export function MapView({ trips }: MapViewProps) {
           longitudeDelta: 100,
         };
 
+  const onTop = Platform.OS === 'ios' ? logoOnTop(width, height, insets) : null;
+
   return (
     <View style={styles.container}>
       <RNMapView
         ref={mapRef}
         style={styles.map}
         provider={PROVIDER_DEFAULT}
-        initialRegion={initialRegion}
+        initialRegion={onTop ? onTop.region(initialRegion) : initialRegion}
         showsUserLocation
         showsCompass
         showsScale
         mapType="standard"
-        // Apple's logo and legal link have to stay visible, but not at the
-        // bottom, where the trip chip and the tab bar sit: top left, under
-        // the status bar, where the map has nothing else.
-        appleLogoInsets={{ left: 16, top: insets.top + 6, right: 0, bottom: 0 }}
-        legalLabelInsets={{ left: 16, top: insets.top + 30, right: 0, bottom: 0 }}
+        mapPadding={onTop?.padding}
       >
         {markers.map((marker) => (
           <Marker

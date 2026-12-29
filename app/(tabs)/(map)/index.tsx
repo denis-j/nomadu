@@ -320,7 +320,7 @@ const styles = StyleSheet.create({
   chipContainer: {
     position: 'absolute',
     // iOS lays the tab bar over the map, Android ends the map above it.
-    // Apple's logo and legal link moved to the top (components/MapView), so
+    // Apple's logo and legal link sit at the top (components/MapView), so
     // nothing sits under the chip down here.
     bottom: Platform.OS === 'ios' ? 100 : 24,
     left: 0,
