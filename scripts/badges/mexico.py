@@ -14,7 +14,8 @@ def sun_stone(at, scale):
     p.append(tube(circle(0.645), 0.042, 'gold', closed=True, steps=2, seg=8))
     for r, w, mat in ((0.505, 0.020, 'gold'), (0.365, 0.020, 'gold'), (0.215, 0.018, 'gold')):
         p.append(tube(circle(r), w, mat, at=(0, -0.052, 0), closed=True, steps=2, seg=6))
-    p.append(lathe([(0.375, 0.05), (0.375, 0.064), (0.495, 0.064), (0.495, 0.05)], 'teal', rot=face, seg=48))
+    # one piece with the ground behind the face, clear of the copper: two surfaces at the same height flicker
+    p.append(lathe([(0, 0.057), (0.375, 0.057), (0.375, 0.064), (0.495, 0.064), (0.495, 0.045)], 'teal', rot=face, seg=48))
     # tongues of fire around the edge
     for i in range(24):
         a = TAU * i / 24

@@ -127,6 +127,15 @@ variant, and do not restyle one locally.
 - **An offer the app can fill with one tap is `OfferCard`** (`components/SheetRows.tsx`): flag, two
   short lines, black button, cross. A dashed `SlotCard` is for what the user still has to bring.
 
+## 3D models
+
+- Every model lives in `assets/glb/` and is loaded by the app. One that nothing requires any
+  more is deleted in the same change, with its tile in `assets/badges/` and its script.
+- **Run `npm run glb:optimize` after adding or rebuilding a model**, before committing. It packs
+  the badges and reduces everything else; a finished badge is about 1 MB, never above 1.3 MB.
+- A badge is built by `scripts/badges/<name>.py` with the shapes in `kit.py`, and the GLB has
+  the same name. Blender files, raw exports and test renders stay out of the repo.
+
 ## Secrets & env
 
 - Secrets live in `.env.local` (git-ignored); EAS reads the same names from its env.

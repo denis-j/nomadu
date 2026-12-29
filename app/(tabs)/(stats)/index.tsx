@@ -1072,13 +1072,7 @@ function BadgesSection({ visitedCodes }: { visitedCodes: Set<string> }) {
                   </View>
                 )}
                 <View style={badgeStyles.tileModel}>
-                  {isEarned ? (
-                    <CountryBadge3DPreview countryCode={b.code} backgroundColor={Colors.surface} />
-                  ) : (
-                    <View style={badgeStyles.lockedPlaceholder}>
-                      <Ionicons name="medal" size={42} color="rgba(0, 0, 0, 0.08)" />
-                    </View>
-                  )}
+                  <CountryBadge3DPreview countryCode={b.code} locked={!isEarned} />
                 </View>
                 <Text
                   style={[
@@ -1167,12 +1161,6 @@ const badgeStyles = StyleSheet.create({
     flex: 1,
     overflow: 'hidden',
     borderRadius: 12,
-  },
-  lockedPlaceholder: {
-    flex: 1,
-    width: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   tileName: {
     ...Typography.caption,

@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 /**
- * Shrink the badge GLBs in `assets/glb/` so they can be bundled into the app.
+ * Shrink the GLBs in `assets/glb/` so they can be bundled into the app.
  *
- * The source models are photogrammetry scans: 280k-610k triangles and 2048px
- * textures each, which added up to 165 MB of bundled assets. They are rendered
- * as ~100px tiles (`CountryBadge3DPreview`) and a single fullscreen unlock
- * modal, so nearly all of that detail never reaches a pixel. Decimating to a
- * ~20k triangle budget with 512px textures brings the set down to ~8 MB with no
- * visible difference at those sizes.
+ * Badges built in `scripts/badges` only get packed (`badges/pack.mjs`). Every
+ * other model (logo, plane) is reduced to ~20k triangles with 512px textures:
+ * a downloaded or scanned model easily has 20 times that, and none of it would
+ * reach a pixel.
  *
  * Deliberately emits plain glTF with no compression extensions:
  * react-native-filament ships the Draco *glue* (DracoCache.cpp.o) but not the
@@ -18,13 +16,14 @@
  *
  * Writes in place, but targets an absolute budget rather than a reduction
  * factor, so re-running is a no-op for models that already meet it. Drop a new
- * high-poly badge into `assets/glb/` and re-run; only that one is touched.
+ * model into `assets/glb/` and re-run; only that one is touched.
  * The originals live in git history if you need them back.
  *
  * Re-run via: `npm run glb:optimize` (add `-- --triangles 60000 --texture 1024`
  * for a gentler pass if a new model loses too much shape).
  */
 
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +84,14 @@ const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
 // A badge built in scripts/badges comes out finished, reducing it again would
 // only blur its baked textures.
 const isBuilt = (file) => existsSync(join(SCRIPTS, 'badges', file.replace(/\.glb$/, '.py')));
-const files = readdirSync(GLB_DIR).filter((f) => f.endsWith('.glb') && !isBuilt(f)).sort();
+const models = readdirSync(GLB_DIR).filter((f) => f.endsWith('.glb')).sort();
+const files = models.filter((f) => !isBuilt(f));
+execFileSync(
+  process.execPath,
+  [join(SCRIPTS, 'badges', 'pack.mjs'), ...models.filter(isBuilt).map((f) => join(GLB_DIR, f))],
+  { stdio: 'inherit' },
+);
+
 let before = 0;
 let after = 0;
 let touched = 0;

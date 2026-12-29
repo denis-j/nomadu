@@ -4,6 +4,9 @@
  *
  *   node scripts/badges/pack.mjs <badge.glb> [...]
  *
+ * `npm run glb:optimize` runs it on every badge in `assets/glb/`, those that
+ * are packed already stay as they are.
+ *
  * Positions, normals and UVs go from floats to short integers
  * (KHR_mesh_quantization, which Filament reads by itself, unlike Draco), and
  * the soft roughness map does not need the full resolution.

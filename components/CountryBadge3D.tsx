@@ -47,6 +47,10 @@ const COUNTRY_BADGES: Record<string, number> = {
   PH: require('../assets/glb/philippines.glb'),
 };
 
+export function badgeModel(countryCode: string): number {
+  return COUNTRY_BADGES[countryCode.toUpperCase()];
+}
+
 export function hasCountryBadge(countryCode: string | null | undefined): boolean {
   if (!countryCode) return false;
   return !!COUNTRY_BADGES[countryCode.toUpperCase()];
@@ -140,10 +144,14 @@ function Scene({ source, distance }: { source: number; distance: number }) {
 // so a baked image is indistinguishable from what the engine drew. Real 3D is
 // still used in the fullscreen badge screen, where it can be rotated.
 //
-// The images were rendered by the app itself and cropped to the tile stage, so
-// the lighting matches exactly. To regenerate one, render
-// <CountryBadge3DPreview> full-bleed on Colors.surface, screenshot it, and crop
-// the square stage.
+// The images were rendered by the app itself, so the lighting matches exactly.
+// They are cut out: the badge stands on the bottom edge of a square without a
+// ground, so the showcase uses them too. To regenerate one,
+// screenshot <CountryBadge3D> once on white and once on black; the difference
+// between the two is the transparency.
+
+/** The colour of a badge that is only an outline yet, here and in the showcase. */
+export const BADGE_OUTLINE = '#DDE1E6';
 
 const BADGE_IMAGES: Record<string, number> = {
   TH: require('../assets/badges/th.webp'),
@@ -173,22 +181,20 @@ const BADGE_IMAGES: Record<string, number> = {
   PH: require('../assets/badges/ph.webp'),
 };
 
-interface CountryBadge3DPreviewProps {
-  countryCode: string;
-  /** Tile background, shown around the badge image. */
-  backgroundColor?: string;
+/** The cut-out picture of a badge. */
+export function badgeImage(countryCode: string): number {
+  return BADGE_IMAGES[countryCode.toUpperCase()];
 }
 
-export function CountryBadge3DPreview({
-  countryCode,
-  backgroundColor = '#FFFFFF',
-}: CountryBadge3DPreviewProps) {
-  const source = BADGE_IMAGES[countryCode.toUpperCase()];
+/** The picture for a tile. `locked`: only its outline, for a country still to come. */
+export function CountryBadge3DPreview({ countryCode, locked = false }: { countryCode: string; locked?: boolean }) {
+  const source = badgeImage(countryCode);
   if (!source) return null;
 
   return (
-    <View style={[styles.previewWrap, { backgroundColor }]} pointerEvents="none">
-      <Image source={source} style={styles.previewImage} resizeMode="cover" />
+    <View style={styles.previewWrap} pointerEvents="none">
+      {/* Mounted anew when it is earned: iOS keeps an image tinted after the tint is gone. */}
+      <Image key={String(locked)} source={source} style={[styles.previewImage, locked && styles.outline]} resizeMode="contain" />
     </View>
   );
 }
@@ -202,7 +208,9 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
     overflow: 'hidden',
+    padding: '4%',
   },
+  outline: { tintColor: BADGE_OUTLINE },
   previewImage: {
     width: '100%',
     height: '100%',
