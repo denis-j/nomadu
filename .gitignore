@@ -49,6 +49,3 @@ ds-bundle/
 .design-sync/.cache/
 .design-sync/learnings/
 .design-sync/node_modules
-
-# Python cache of the badge scripts
-__pycache__/
