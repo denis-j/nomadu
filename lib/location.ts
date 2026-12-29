@@ -204,6 +204,20 @@ export async function requestLocationPermissions(): Promise<boolean> {
   return background === 'granted';
 }
 
+/**
+ * For something that only needs to know where the phone is while the app is
+ * open. `settings` when the system does not ask a second time, so the way
+ * leads through its settings. A granted one is not requested again, see
+ * `getCurrentLocation`.
+ */
+export async function askForLocation(): Promise<'granted' | 'denied' | 'settings'> {
+  const before = await Location.getForegroundPermissionsAsync();
+  if (before.status === 'granted') return 'granted';
+  if (!before.canAskAgain) return 'settings';
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  return status === 'granted' ? 'granted' : 'denied';
+}
+
 export async function checkLocationPermissions(): Promise<{
   foreground: boolean;
   background: boolean;

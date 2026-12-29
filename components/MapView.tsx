@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, type Ref } from 'react';
 import { Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import RNMapView, { Marker, PROVIDER_DEFAULT, type Region } from 'react-native-maps';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -61,11 +61,27 @@ function logoOnTop(width: number, height: number, insets: { top: number; bottom:
   };
 }
 
-interface MapViewProps {
-  trips: Trip[];
+/** How much of the map is in view after a jump to the own location: a city. */
+const CITY_DELTA = 0.2;
+
+interface Place {
+  latitude: number;
+  longitude: number;
 }
 
-export function MapView({ trips }: MapViewProps) {
+export interface MapHandle {
+  /** Glides to where the phone is, the city of the running stay until that is known. */
+  goToMe: (to?: Place) => void;
+}
+
+interface MapViewProps {
+  trips: Trip[];
+  ref?: Ref<MapHandle>;
+  /** Whether the map looks away from where the phone is. */
+  onAway?: (away: boolean) => void;
+}
+
+export function MapView({ trips, ref, onAway }: MapViewProps) {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const mapRef = useRef<RNMapView>(null);
@@ -145,6 +161,28 @@ export function MapView({ trips }: MapViewProps) {
 
   const onTop = Platform.OS === 'ios' ? logoOnTop(width, height, insets) : null;
 
+  const phone = useRef<Place | null>(null);
+  const stay = markers[0] ?? null;
+
+  // Asked in points on the screen: the region the map reports counts its padding.
+  const checkAway = async () => {
+    const me = phone.current ?? stay;
+    if (!me || !onAway || !mapRef.current) return;
+    const point = await mapRef.current.pointForCoordinate({ latitude: me.latitude, longitude: me.longitude }).catch(() => null);
+    if (point) onAway(Math.abs(point.x - width / 2) > width * 0.2 || Math.abs(point.y - height / 2) > height * 0.15);
+  };
+
+  useImperativeHandle(ref, () => ({
+    goToMe: (to) => {
+      const me = to ?? phone.current ?? stay;
+      if (!me) return;
+      const region = { latitude: me.latitude, longitude: me.longitude, latitudeDelta: CITY_DELTA, longitudeDelta: CITY_DELTA };
+      mapRef.current?.animateToRegion(onTop ? onTop.region(region) : region, 700);
+      // A move of ours is not always reported as a change of region.
+      setTimeout(checkAway, 1000);
+    },
+  }));
+
   return (
     <View style={styles.container}>
       <RNMapView
@@ -157,6 +195,16 @@ export function MapView({ trips }: MapViewProps) {
         showsScale
         mapType="standard"
         mapPadding={onTop?.padding}
+        onMapReady={checkAway}
+        onRegionChangeComplete={checkAway}
+        onUserLocationChange={({ nativeEvent: { coordinate: at } }) => {
+          // Before the first fix it reports 0, 0 with no time.
+          if (!at?.timestamp) return;
+          const before = phone.current;
+          phone.current = { latitude: at.latitude, longitude: at.longitude };
+          // It reports every second, also from a phone lying on the table.
+          if (!before || haversineKm(before.latitude, before.longitude, at.latitude, at.longitude) > 0.5) checkAway();
+        }}
       >
         {markers.map((marker) => (
           <Marker

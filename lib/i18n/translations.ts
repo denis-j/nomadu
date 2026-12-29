@@ -1368,6 +1368,7 @@ const en = {
     detecting: 'Detecting your location…',
     firstStay: 'Waiting for your first location',
     enableTracking: 'Enable location tracking',
+    toMyLocation: 'Go to my location',
   },
   timeline: {
     emptyTitle: 'Start your travel timeline',
@@ -2836,6 +2837,7 @@ const de: TranslationTree = {
     detecting: 'Dein Standort wird ermittelt…',
     firstStay: 'Warte auf deinen ersten Standort',
     enableTracking: 'Standorterfassung aktivieren',
+    toMyLocation: 'Zu meinem Standort',
   },
   timeline: {
     emptyTitle: 'Starte deinen Reiseverlauf',

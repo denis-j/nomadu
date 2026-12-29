@@ -1,15 +1,17 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
-import { useState } from 'react';
-import { Dimensions, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Dimensions, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Extrapolation,
   interpolate,
   useAnimatedStyle,
 } from 'react-native-reanimated';
 import RNMapView, { PROVIDER_DEFAULT } from 'react-native-maps';
-import { MapView } from '../../../components/MapView';
+import { LocateButton } from '../../../components/LocateButton';
+import { DISC_SIZE } from '../../../components/GlassDisc';
+import { MapView, type MapHandle } from '../../../components/MapView';
 import { useChipMorph, useChipReveal } from '../../../hooks/useChipMorph';
 import { useTrips } from '../../../hooks/useTrips';
 import { useVisaTracker } from '../../../hooks/useVisaTracker';
@@ -19,6 +21,7 @@ import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { Flag } from '../../../components/Flag';
 import { parseDate, Trip } from '../../../lib/database';
+import { askForLocation, getCurrentLocation } from '../../../lib/location';
 import { visaWhileIn, VisaStatus } from '../../../lib/visaCalculations';
 import { TaxStatus } from '../../../lib/taxCalculations';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -36,6 +39,8 @@ const DIVIDER = 'rgba(11, 37, 65, 0.14)';
 /** The chip's side padding, also what its width is measured with. */
 const CHIP_PAD_H = 18;
 const CLAMP = Extrapolation.CLAMP;
+/** iOS lays the tab bar over the map, Android ends the map above it. */
+const CHIP_BOTTOM = Platform.OS === 'ios' ? 100 : 24;
 
 function StatItem({ value, label }: { value: string; label: string }) {
   return (
@@ -66,9 +71,11 @@ interface MorphChipProps {
   /** Open or closed; the screen holds it, so a tap on the map can close it. */
   open: boolean;
   onToggle: (open: boolean) => void;
+  /** How wide the closed chip is. */
+  onWidth: (width: number) => void;
 }
 
-function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onToggle }: MorphChipProps) {
+function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onToggle, onWidth }: MorphChipProps) {
   const { t, countryName } = useTranslation();
   const [chipWidth, setChipWidth] = useState(0);
   const [rowHeight, setRowHeight] = useState(0);
@@ -171,7 +178,10 @@ function MorphChip({ trips, currentTrip, visaStatuses, taxStatuses, open, onTogg
             style={styles.chipRowInner}
             onLayout={(e) => {
               const w = e.nativeEvent.layout.width + CHIP_PAD_H * 2;
-              if (Math.abs(w - chipWidth) > 0.5) setChipWidth(w);
+              if (Math.abs(w - chipWidth) > 0.5) {
+                setChipWidth(w);
+                onWidth(w);
+              }
             }}
           >
             <Flag code={currentTrip.country_code} size={16} />
@@ -249,11 +259,32 @@ export default function MapScreen() {
   const hasTrips = !loading && trips.length > 0;
   const currentTrip = hasTrips ? trips[0] : null;
   const [chipOpen, setChipOpen] = useState(false);
+  const [chipWidth, setChipWidth] = useState(0);
+
+  const mapRef = useRef<MapHandle>(null);
+  const [away, setAway] = useState(false);
+  // Without permission the button is how to give it.
+  const locatable = hasTrips && (hasLocationPermission === false || (hasLocationPermission === true && away));
+  // Beside the chip, above it when a long name leaves no room there.
+  const beside = (SCREEN_WIDTH - chipWidth) / 2 >= DISC_SIZE + 16 + 8;
+
+  const locate = async () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (hasLocationPermission) {
+      mapRef.current?.goToMe();
+      return;
+    }
+    const answer = await askForLocation();
+    if (answer === 'settings') Linking.openSettings();
+    if (answer !== 'granted') return;
+    const here = await getCurrentLocation();
+    mapRef.current?.goToMe(here?.coords);
+  };
 
   return (
     <View style={styles.container}>
       {hasTrips ? (
-        <MapView trips={trips} />
+        <MapView ref={mapRef} trips={trips} onAway={setAway} />
       ) : (
         <RNMapView
           style={StyleSheet.absoluteFill}
@@ -279,6 +310,8 @@ export default function MapScreen() {
         />
       )}
 
+      <LocateButton visible={locatable && !chipOpen} bottom={beside ? CHIP_BOTTOM : CHIP_BOTTOM + DISC_SIZE + 12} onPress={locate} />
+
       <View style={styles.chipContainer} pointerEvents="box-none">
         {currentTrip ? (
           <MorphChip
@@ -289,6 +322,7 @@ export default function MapScreen() {
             taxStatuses={taxStatuses}
             open={chipOpen}
             onToggle={setChipOpen}
+            onWidth={setChipWidth}
           />
         ) : !loading && (detecting || hasLocationPermission !== null) ? (
           <ChipWrapper
@@ -319,10 +353,9 @@ const styles = StyleSheet.create({
   },
   chipContainer: {
     position: 'absolute',
-    // iOS lays the tab bar over the map, Android ends the map above it.
     // Apple's logo and legal link sit at the top (components/MapView), so
     // nothing sits under the chip down here.
-    bottom: Platform.OS === 'ios' ? 100 : 24,
+    bottom: CHIP_BOTTOM,
     left: 0,
     right: 0,
     alignItems: 'center',
