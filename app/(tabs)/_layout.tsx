@@ -6,6 +6,7 @@ import { useLocationCheck } from '../../hooks/useLocationCheck';
 import { requestNotificationPermissions } from '../../lib/notifications';
 import { consumePendingInvite } from '../../lib/sharing';
 import { useTranslation } from '../../contexts/LanguageContext';
+import { TouchRelease } from '../../components/TouchRelease';
 import { TripLandedGate } from '../../components/TripLandedGate';
 import { consumeReturnToSettings, HIDEABLE_TABS, useHiddenTabs, type HideableTab } from '../../hooks/useHiddenTabs';
 
@@ -75,6 +76,7 @@ export default function TabLayout() {
   // other tab was invisible.
   return (
     <>
+    <TouchRelease />
     <NativeTabs minimizeBehavior="onScrollDown" iconColor={{ default: '#00000066', selected: '#000000' }} tintColor="#000000">
       <Trigger name="(map)" hidden={hidden.includes('map')} unstable_nativeProps={spoken('map')}>
         <Trigger.Icon sf={{ default: 'map', selected: 'map.fill' }} md="map" />

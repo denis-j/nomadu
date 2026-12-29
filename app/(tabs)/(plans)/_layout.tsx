@@ -1,11 +1,12 @@
 import { Stack } from 'expo-router/stack';
 import { sheetBackground, sheetWithHeader } from '../../../constants/colors';
 import { useTranslation } from '../../../contexts/LanguageContext';
+import { freeTouches } from '../../../components/TouchRelease';
 
 export default function PlansStack() {
   const { t } = useTranslation();
   return (
-    <Stack>
+    <Stack screenListeners={freeTouches}>
       <Stack.Screen
         name="index"
         options={{
