@@ -88,7 +88,8 @@ async function inTransaction<T>(work: (tx: SQLite.SQLiteDatabase) => Promise<T>)
 // 9: trips.extension.
 // 10: journey_documents.former_traveller.
 // 11: user_visas.file_name, file_mime.
-const SCHEMA_VERSION = 11;
+// 12: accommodation_options.latitude, longitude, image_url.
+const SCHEMA_VERSION = 12;
 
 async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // Per connection, so on every open.
@@ -246,7 +247,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
       risks               TEXT,
       notes               TEXT,
       last_checked_at     TEXT,
-      sort_order          INTEGER NOT NULL DEFAULT 0
+      sort_order          INTEGER NOT NULL DEFAULT 0,
+      latitude            REAL,
+      longitude           REAL,
+      image_url           TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_accommodation_options_plan ON accommodation_options(accommodation_id);
 
@@ -405,6 +409,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     // the change and not this phone's whole, possibly older, list.
     ['journeys', 'shared_base TEXT'],
     ['accommodations', 'dirty INTEGER NOT NULL DEFAULT 0'],
+    // A place to stay has a picture and a point on the map, as an activity has.
+    ['accommodation_options', 'latitude REAL'],
+    ['accommodation_options', 'longitude REAL'],
+    ['accommodation_options', 'image_url TEXT'],
     // Documents of a shared trip travel through Storage: a stable id for
     // the cloud record, who uploaded it, where the file is, and a clock.
     ['journey_documents', 'sync_id TEXT'],

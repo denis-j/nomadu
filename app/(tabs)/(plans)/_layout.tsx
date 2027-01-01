@@ -117,13 +117,11 @@ export default function PlansStack() {
           contentStyle: { backgroundColor: sheetBackground },
         }}
       />
+      {/* Airbnb with Nomadu reading along: over the tab bar, so the page has the whole screen. */}
       <Stack.Screen
-        name="stay-booking"
+        name="stay-search"
         options={{
-          presentation: sheetWithHeader,
-          sheetGrabberVisible: true,
-          sheetAllowedDetents: [0.85, 1.0],
-          headerBackButtonDisplayMode: 'minimal',
+          presentation: 'fullScreenModal',
           contentStyle: { backgroundColor: sheetBackground },
         }}
       />

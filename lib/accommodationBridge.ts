@@ -14,11 +14,6 @@
 export interface PendingStay {
   stopSyncId: string;
   journeySyncId: string;
-  city: string;
-  country: string;
-  countryCode: string;
-  start: string;
-  end: string;
   /** A friend's trip: the page shows, nothing on it edits. */
   readOnly?: boolean;
 }

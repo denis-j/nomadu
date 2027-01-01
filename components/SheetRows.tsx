@@ -1,4 +1,6 @@
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image } from 'expo-image';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
@@ -56,25 +58,35 @@ export function DetailNotes({ icon = 'create-outline', label, text }: { icon?: k
 
 export function LinkCard({
   icon,
+  image,
   title,
+  titleLines = 1,
   sub,
   right,
   onPress,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
+  /** A picture in place of the symbol, which stays for when it cannot be loaded. */
+  image?: string | null;
   title: string;
+  titleLines?: number;
   sub?: string;
   right?: React.ReactNode;
   onPress: () => void;
 }) {
+  const [broken, setBroken] = useState<string | null>(null);
   return (
     <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.7 }}>
       <GlassCard {...glassProps} style={[styles.card, styles.linkCard, !hasGlass && styles.cardFallback]}>
-        <View style={styles.linkIcon}>
-          <Ionicons name={icon} size={20} color={Colors.text} />
-        </View>
+        {image && broken !== image ? (
+          <Image source={{ uri: image }} style={styles.linkImage} contentFit="cover" transition={150} onError={() => setBroken(image)} />
+        ) : (
+          <View style={styles.linkIcon}>
+            <Ionicons name={icon} size={20} color={Colors.text} />
+          </View>
+        )}
         <View style={styles.linkText}>
-          <Text style={styles.linkTitle} numberOfLines={1}>{title}</Text>
+          <Text style={styles.linkTitle} numberOfLines={titleLines}>{title}</Text>
           {sub ? <Text style={styles.linkSub} numberOfLines={1}>{sub}</Text> : null}
         </View>
         {right}
@@ -254,6 +266,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // As large as the picture of a thing to do (ActivityRow).
+  linkImage: { width: 44, height: 44, borderRadius: 11, borderCurve: 'continuous', backgroundColor: Colors.surfaceSecondary },
   linkText: { flex: 1, gap: 2 },
   linkTitle: { ...Typography.titleSmall, fontWeight: '600' },
   linkSub: { ...Typography.bodySmall, color: Colors.textSecondary },

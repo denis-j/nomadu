@@ -88,7 +88,7 @@ export function TripRouteMap({
   return (
     <View style={{ width, height }} pointerEvents="none">
       <LinearGradient colors={['#8AD3FF', '#4DB4F5']} style={StyleSheet.absoluteFill} />
-      <Ground pictureKey={`${PICTURE}|${width}x${height}|${top},${bottom},${left},${right}|${routeKey}`} region={frame.region} width={width} height={height} onPicture={onPicture} />
+      <MapGround pictureKey={`${PICTURE}|${width}x${height}|${top},${bottom},${left},${right}|${routeKey}`} region={frame.region} width={width} height={height} onPicture={onPicture} />
       <Svg width={width} height={height} style={StyleSheet.absoluteFill}>
         {shape.length > 0 && (progress ? (
           <>
@@ -156,7 +156,7 @@ function LandingPin({ at, point, progress }: { at: number; point: XY; progress: 
 }
 
 /** The map as a picture: from the cache, or photographed now, when it is this one's turn. */
-function Ground({ pictureKey, region, width, height, onPicture }: { pictureKey: string; region: ReturnType<typeof frameRoute>['region']; width: number; height: number; onPicture?: () => void }) {
+export function MapGround({ pictureKey, region, width, height, onPicture }: { pictureKey: string; region: ReturnType<typeof frameRoute>['region']; width: number; height: number; onPicture?: () => void }) {
   const [picture, setPicture] = useState<string | null>(() => (region ? cachedMapSnapshot(pictureKey) : null));
   // Only a picture taken just now fades in; one from the cache is simply there.
   const [fresh, setFresh] = useState(false);

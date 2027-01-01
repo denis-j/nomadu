@@ -108,6 +108,11 @@ export interface AccommodationOption {
   platform: string | null;
   url: string | null;
   address: string | null;
+  /** Where it is, as far as the listing tells: a booking site moves the point by a few streets. */
+  latitude: number | null;
+  longitude: number | null;
+  /** The listing's first picture. */
+  image_url: string | null;
   /** Defaults to the plan's dates; an option can differ (a night more or less). */
   check_in: string;
   check_out: string;
@@ -312,6 +317,15 @@ export function pickUrl(value: unknown, fallback: string | null, field: string):
   return url;
 }
 
+export function pickCoordinate(value: unknown, fallback: number | null, field: string, limit: number): number | null {
+  if (value === undefined) return fallback;
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > limit) {
+    return fail(field, `${field} must be a number between -${limit} and ${limit}.`);
+  }
+  return value;
+}
+
 function pickBool(value: unknown, fallback: boolean, field: string): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== 'boolean') return fail(field, `${field} must be true or false.`);
@@ -472,6 +486,9 @@ export function normalizeOption(
     platform: pickText(x.platform, existing?.platform ?? null, 'platform', 40),
     url: pickUrl(x.url, existing?.url ?? null, 'url'),
     address: pickText(x.address, existing?.address ?? null, 'address', 200),
+    latitude: pickCoordinate(x.latitude, existing?.latitude ?? null, 'latitude', 90),
+    longitude: pickCoordinate(x.longitude, existing?.longitude ?? null, 'longitude', 180),
+    image_url: pickUrl(x.image_url, existing?.image_url ?? null, 'image_url'),
     check_in: stay.check_in,
     check_out: stay.check_out,
     total_price: pickAmount(x.total_price, existing?.total_price ?? null, 'total_price'),

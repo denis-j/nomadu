@@ -1,5 +1,5 @@
-import type { ReactNode } from 'react';
-import { ScrollView, StyleSheet, Pressable, Text, View } from 'react-native';
+import { useRef, type ReactNode } from 'react';
+import { ScrollView, StyleSheet, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
@@ -25,9 +25,25 @@ export interface PillOption {
  * screens, travellers in the document wallet). On iOS 26+ each pill is a
  * Liquid Glass capsule, tinted when active; older devices get flat surface
  * pills. Tapping an already active pill is a no-op, so callers can treat
- * onPress as "became active".
+ * onPress as "became active". A pill that is active from the start and lies
+ * beyond the edge is scrolled to once.
  */
 export function PillRow({ options, tabular = false }: { options: PillOption[]; tabular?: boolean }) {
+  const scroll = useRef<ScrollView>(null);
+  const width = useRef(0);
+  const first = useRef<{ x: number; width: number } | null>(null);
+  const shown = useRef(false);
+  // The row and its pill are measured in either order.
+  const reveal = () => {
+    if (shown.current || !width.current || !first.current) return;
+    shown.current = true;
+    if (first.current.x + first.current.width > width.current) scroll.current?.scrollTo({ x: first.current.x - 24, animated: false });
+  };
+  const measured = (e: LayoutChangeEvent) => {
+    first.current ??= e.nativeEvent.layout;
+    reveal();
+  };
+
   const press = (opt: PillOption) => {
     if (opt.active) return;
     Haptics.selectionAsync();
@@ -53,12 +69,13 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
   );
 
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+    <ScrollView ref={scroll} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} onLayout={(e) => { width.current = e.nativeEvent.layout.width; reveal(); }}>
       {hasGlass ? (
         <View style={styles.glassContainer}>
           {options.map((opt) => (
             <GlassView
               key={opt.key}
+              onLayout={opt.active ? measured : undefined}
               glassEffectStyle="regular"
               tintColor={opt.active ? Colors.text : undefined}
               isInteractive
@@ -75,6 +92,7 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
           {options.map((opt) => (
             <Pressable
               key={opt.key}
+              onLayout={opt.active ? measured : undefined}
               onPress={() => press(opt)}
               onLongPress={opt.onLongPress}
               style={({ pressed }) => [

@@ -12,6 +12,7 @@ import {
   resetUsageThresholdState,
 } from './notifications';
 import { forgetAccommodationPlans } from '../hooks/useAccommodations';
+import { forgetHunts } from './stayFinderStore';
 import { forgetActivities } from '../hooks/useActivities';
 import { forgetExpenses } from '../hooks/useExpenses';
 import { reportError } from './monitoring';
@@ -96,6 +97,7 @@ export async function wipeLocalData(): Promise<void> {
   await wipeLocalDatabase();
   resetPrefetchCaches();
   forgetAccommodationPlans();
+  forgetHunts();
   forgetActivities();
   forgetExpenses();
   resetProfileCache();

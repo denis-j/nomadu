@@ -1,3 +1,4 @@
+import { Children, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -6,7 +7,7 @@ import * as Haptics from 'expo-haptics';
 import { Flag } from './Flag';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
-import type { JourneyDocument, JourneyTraveller } from '../lib/database';
+import type { JourneyDocument } from '../lib/database';
 import { summarizeKinds, walletDocuments } from '../lib/documents';
 import { useTranslation } from '../contexts/LanguageContext';
 
@@ -15,55 +16,57 @@ const Glass = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
 /**
- * The one-line way into a journey's documents, sitting with the trip summary
- * at the top of the itinerary.
- *
- * The documents themselves live on their own screen. A first version put the
- * whole list into the itinerary's footer, where the timeline line ran through
- * it and four documents took a screen; a folder is not a stop and does not
- * belong in the timeline column.
+ * The ways from the top of the itinerary into the trip's pages, two in a row.
+ * One under the other they pushed the first stop off the screen once there
+ * were four. A last one without a partner takes the whole row.
  */
-export function DocumentsEntryCard({
+export function EntryGrid({ children }: { children: ReactNode }) {
+  return (
+    <View style={styles.grid}>
+      {Children.map(children, (child) => (child ? <View style={styles.cell}>{child}</View> : null))}
+    </View>
+  );
+}
+
+/** The way into a journey's documents. The documents themselves live on their own screen. */
+export function DocumentsEntryTile({
   journeyId,
   documents: allDocuments,
-  travellers,
-  visaCountry,
   visaCode,
 }: {
   journeyId: number;
   documents: JourneyDocument[];
-  travellers: JourneyTraveller[];
-  /** The country of a stored visa this trip could take over; the page offers it, the line says so. */
-  visaCountry?: string | null;
+  /** The country of a stored visa this trip could take over; the page offers it, the tile says so. */
   visaCode?: string | null;
 }) {
   const { t } = useTranslation();
   const documents = walletDocuments(allDocuments);
+  const kinds = new Set(documents.map((d) => d.kind));
   const open = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push({ pathname: '/(tabs)/(plans)/documents', params: { journeyId: String(journeyId) } });
   };
 
-  const sub = visaCountry
-    ? t('visaDoc.addToTrip', { country: visaCountry })
+  const sub = visaCode
+    ? t('visaDoc.addToTrip')
     : documents.length === 0
     ? t('addStop.documentsSub')
-    : summarizeKinds(documents.map((d) => d.kind), t)
-      + (travellers.length > 1 ? ` · ${t('docKind.travellers', { count: travellers.length })}` : '');
+    : kinds.size === 1
+    ? summarizeKinds(documents.map((d) => d.kind), t)
+    : t('docKind.total', { count: documents.length });
 
-  return <EntryCard icon="documents-outline" flag={visaCountry ? visaCode : null} title={t('nav.documents')} sub={sub} count={documents.length} onPress={open} />;
+  return <EntryTile icon="documents-outline" flag={visaCode} title={t('nav.documents')} sub={sub} onPress={open} />;
 }
 
 /**
- * A one-line way from the top of the itinerary into one of the trip's
- * pages (documents, things to do): icon, title, a grey line, a count.
+ * One way into a page of the trip: icon and title, under them one grey line
+ * with where things stand. The line has room for about 22 characters.
  */
-export function EntryCard({
+export function EntryTile({
   icon,
   flag,
   title,
   sub,
-  count,
   onPress,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
@@ -71,61 +74,48 @@ export function EntryCard({
   flag?: string | null;
   title: string;
   sub: string;
-  count: number;
   onPress: () => void;
 }) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.7 }}>
-      <Glass {...glassProps} style={[styles.card, !hasGlass && styles.cardFallback]}>
-        <View style={styles.icon}>
-          {flag ? <Flag code={flag} size={17} /> : <Ionicons name={icon} size={20} color={Colors.text} />}
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}, ${sub}`}
+      style={({ pressed }) => [styles.pressable, pressed && { opacity: 0.7 }]}
+    >
+      <Glass {...glassProps} style={[styles.tile, !hasGlass && styles.tileFallback]}>
+        <View style={styles.titleRow}>
+          {flag ? <Flag code={flag} size={14} /> : <Ionicons name={icon} size={18} color={Colors.text} />}
+          <Text style={styles.title} numberOfLines={1}>{title}</Text>
         </View>
-        <View style={styles.text}>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.sub} numberOfLines={1}>{sub}</Text>
-        </View>
-        {count > 0 && <Text style={styles.count}>{count}</Text>}
-        <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
+        <Text style={styles.sub} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>{sub}</Text>
       </Glass>
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  // Same radius as a stop card, the two entry cards stack 12 apart and
-  // leave 16 before the timeline like the map does.
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
+  // 16 before the timeline, like the map.
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 },
+  // Two fit beside each other, three do not.
+  cell: { flexGrow: 1, flexBasis: '40%', minWidth: 0 },
+  pressable: { flexGrow: 1 },
+  // Same radius as a stop card.
+  tile: {
+    flexGrow: 1,
+    gap: 3,
     borderRadius: 18,
     borderCurve: 'continuous',
     paddingVertical: 12,
     paddingHorizontal: 14,
-    marginBottom: 16,
     overflow: 'hidden',
   },
-  cardFallback: {
+  tileFallback: {
     backgroundColor: Colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: Colors.border,
   },
-  icon: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    borderCurve: 'continuous',
-    backgroundColor: Colors.surfaceSecondary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  text: { flex: 1, gap: 1 },
-  title: { ...Typography.titleSmall, fontWeight: '600' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  title: { ...Typography.titleSmall, flexShrink: 1 },
   sub: { ...Typography.bodySmall, color: Colors.textSecondary },
-  count: {
-    ...Typography.titleSmall,
-    fontWeight: '700',
-    color: Colors.textSecondary,
-    fontVariant: ['tabular-nums'],
-  },
 });

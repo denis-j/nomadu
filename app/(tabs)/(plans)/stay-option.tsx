@@ -1,205 +1,156 @@
-import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Fragment } from 'react';
+import { Alert, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
-import { CloudyButton } from '../../../components/CloudyButton';
 import { MissingRoute } from '../../../components/MissingRoute';
-import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
+import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard, SlotCard } from '../../../components/SheetRows';
+import { StayPicture } from '../../../components/StayPoster';
 import { StatRow, StatTile } from '../../../components/StatTile';
+import { askToReplace, mapsUrl, nightsText } from '../../../components/stayText';
 import { SectionLabel } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
-import { useAccommodation } from '../../../hooks/useAccommodations';
-import { removeAccommodationOption, selectAccommodationOption, type LocalAccommodation } from '../../../lib/accommodations';
-import { formatMoney, nightsBetween, optionNightlyPrice } from '../../../lib/accommodationModel';
-import { amountText } from '../../../lib/amounts';
-import { formatAmount } from '../../../lib/expenseModel';
-import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
-import { appLocale } from '../../../lib/i18n/locale';
+import { useAccommodation } from '../../../hooks/useAccommodations';
+import { formatMoney, nightsBetween, optionNightlyPrice, type AccommodationPlan } from '../../../lib/accommodationModel';
+import { changeAccommodation } from '../../../lib/accommodations';
+import { amountText } from '../../../lib/amounts';
 import { formatDayRange } from '../../../lib/days';
+import { formatAmount } from '../../../lib/expenseModel';
 import { errorText } from '../../../lib/i18n/errorText';
+import { appLocale } from '../../../lib/i18n/locale';
+import { bookOption, exactAddress, hasDetails, totalPrice, withoutPlace } from '../../../lib/stayPlan';
+import { showToast } from '../../../lib/toast';
 
 type Params = {
   stopSyncId: string;
   journeySyncId: string;
   optionId: string;
+  city: string;
+  country: string;
+  countryCode: string;
   start: string;
   end: string;
-  countryCode: string;
-  city: string;
+  /** Where it is, as far as the page has found out. */
+  lat?: string;
+  lng?: string;
   /** '1' on a friend's trip: look, do not touch. */
   readOnly?: string;
 };
 
-function fmtRange(start: string, end: string): string {
-  return formatDayRange(start, end);
-}
-
-function mapsUrl(address: string): string {
-  const q = encodeURIComponent(address);
-  return Platform.OS === 'ios' ? `http://maps.apple.com/?q=${q}` : `geo:0,0?q=${q}`;
-}
-
 /**
- * One place found for a stay, as a sheet built like a stop's: the name,
- * three tiles, a card of facts, the way to the listing, and what to do
- * with it. Booking it is the one big button; picking, editing and removing
- * are the plain words at the end.
+ * A saved place, as a sheet built like a thing to do: the name, what it costs,
+ * the way to where one can check and book it, and the one tap that says it is
+ * booked. Nothing is booked from here, and nothing has to be filled in for it.
  */
-export default function StayOptionSheet() {
+export default function SavedPlaceSheet() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
   const router = useRouter();
   const readOnly = params.readOnly === '1';
-  const { plan, loaded, setPlan } = useAccommodation(params.stopSyncId);
+  const { plan, loaded } = useAccommodation(params.stopSyncId);
 
-  if (!params.stopSyncId || !params.optionId) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
+  if (!params.stopSyncId || !params.journeySyncId || !params.optionId) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
   if (!loaded) return <Stack.Screen options={{ headerShown: false }} />;
   const o = plan?.options.find((x) => x.id === params.optionId) ?? null;
   if (!plan || !o) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
 
-  const picked = plan.selected_option_id === o.id;
-  const booked = plan.booking?.option_id === o.id;
   const nightly = optionNightlyPrice(o);
-  const nights = nightsBetween(o.check_in, o.check_out);
-  const where = [o.platform, o.address].filter(Boolean).join(' · ');
-  const datesDiffer = o.check_in !== plan.check_in || o.check_out !== plan.check_out;
+  const total = totalPrice(o, nightsBetween(o.check_in, o.check_out));
+  const address = exactAddress(null, o);
+  const point = params.lat && params.lng ? { latitude: Number(params.lat), longitude: Number(params.lng) } : null;
 
-  const apply = async (work: () => Promise<LocalAccommodation>, toast?: string) => {
+  /** The sheet is done with its place either way, so it closes. */
+  const finish = async (change: (p: AccommodationPlan) => AccommodationPlan, toast: string, failed: string) => {
     try {
-      setPlan(await work());
-      if (toast) showToast(toast);
-    } catch (err: any) {
-      showToast(errorText(err, t('plans.couldNotSave')), 'error');
+      await changeAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, start_date: params.start, end_date: params.end }, change);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      router.back();
+      showToast(toast);
+    } catch (err) {
+      showToast(errorText(err, failed), 'error');
     }
   };
-
-  const pick = () => apply(() => selectAccommodationOption(params.stopSyncId, o.id), t('stayOption.picked', { name: o.name }));
-  const unpick = () => apply(() => selectAccommodationOption(params.stopSyncId, null));
-  const sheet = { stopSyncId: params.stopSyncId, journeySyncId: params.journeySyncId, start: params.start, end: params.end, countryCode: params.countryCode, city: params.city };
-  // Swap this sheet for the form in one go, as the stop sheet does. The
-  // booking form books this place; picking first is not a step anyone needs.
-  const toBooking = () => router.replace({ pathname: '/(tabs)/(plans)/stay-booking', params: { ...sheet, optionId: o.id } } as any);
-  const edit = () => router.replace({ pathname: '/(tabs)/(plans)/stay-option-edit', params: { ...sheet, optionId: o.id } } as any);
-  const remove = () => {
-    Alert.alert(t('stayOption.removeTitle', { name: o.name }), booked ? t('stayOption.removeBookedBody') : undefined, [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('common.remove'),
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await removeAccommodationOption(params.stopSyncId, o.id);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            router.back();
-            showToast(t('stayOption.placeRemoved'));
-          } catch (err: any) {
-            showToast(errorText(err, t('stayOption.couldNotRemove')), 'error');
-          }
-        },
-      },
-    ]);
+  const book = () => {
+    const run = () => finish((p) => bookOption(p, o.id), t('stays.booked'), t('plans.couldNotSave'));
+    if (plan.booking?.option_id === o.id || !hasDetails(plan.booking)) run();
+    else askToReplace(t, run);
   };
+  const remove = () => Alert.alert(t('stays.removeTitle', { name: o.name }), undefined, [
+    { text: t('common.cancel'), style: 'cancel' },
+    { text: t('common.remove'), style: 'destructive', onPress: () => finish((p) => withoutPlace(p, o.id), t('stays.removed'), t('stays.couldNotRemove')) },
+  ]);
+  // Swap this sheet for the form in one go, as the stop's sheet does.
+  const edit = () => router.replace({ pathname: '/(tabs)/(plans)/stay-option-edit', params } as any);
+
+  const rows = ([
+    ['alert-circle-outline', t('stays.lookTwice'), o.risks, true],
+    ['checkmark-circle-outline', t('stays.has'), o.amenities.map((a) => t(`amenities.${a}`)).join(', ')],
+    ['chatbubble-outline', t('stays.reviews'), o.review_count === null ? null : o.review_count.toLocaleString(appLocale())],
+    ['cash-outline', t('stays.fees'), o.fees ? formatMoney(o.fees, o.currency) : null],
+    ['refresh-outline', t('stays.cancellation'), o.cancellation_policy],
+    ['calendar-outline', t('plans.dates'), o.check_in !== plan.check_in || o.check_out !== plan.check_out ? formatDayRange(o.check_in, o.check_out) : null],
+    ['create-outline', t('plans.notes'), o.notes, true],
+    ['ribbon-outline', t('plans.yourScore'), o.score === null ? null : t('stays.scoreValue', { score: amountText(o.score) })],
+    ['time-outline', t('stays.priceFrom'), o.last_checked_at && nightly !== null ? new Date(o.last_checked_at).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' }) : null],
+  ] as [keyof typeof Ionicons.glyphMap, string, string | null, boolean?][]).filter((r) => !!r[2]);
+
+  // Only what is known: a tile with a dash in it says nothing.
+  const tiles = [
+    nightly !== null && o.currency ? <StatTile key="night" label={t('plans.perNight')} value={formatAmount(Math.round(nightly))} unit={o.currency} /> : null,
+    total && o.currency ? <StatTile key="total" label={nightsText(o.check_in, o.check_out, t)} value={total.about ? t('stays.about', { amount: formatAmount(total.amount) }) : formatAmount(total.amount)} unit={total.about ? undefined : o.currency} /> : null,
+    o.rating !== null ? <StatTile key="rating" label={t('plans.rating')} value={`★ ${amountText(o.rating)}`} unit={o.rating_scale === 10 ? '/10' : undefined} /> : null,
+  ].filter(Boolean);
 
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.header}>
-          <Text style={styles.title}>{o.name}</Text>
-          {where ? <Text style={styles.where}>{where}</Text> : null}
-        </View>
-
-        <StatRow style={styles.statsRow}>
-          <StatTile label={t('plans.perNight')} value={nightly !== null && o.currency ? formatAmount(nightly) : '-'} unit={nightly !== null && o.currency ? o.currency : undefined} />
-          <StatTile label={`${nights} ${nights === 1 ? t('stayOption.nightSingular') : t('stayOption.nightPlural')}`} value={o.total_price !== null && o.currency ? formatAmount(o.total_price) : '-'} unit={o.total_price !== null && o.currency ? o.currency : undefined} />
-          <StatTile label={t('plans.rating')} value={o.rating !== null ? `★ ${amountText(o.rating)}` : '-'} unit={o.rating !== null && o.rating_scale === 10 ? '/10' : undefined} />
-        </StatRow>
-
-        <View style={styles.section}>
-          <SectionLabel>{t('stayOption.details')}</SectionLabel>
-          <DetailCard>
-            {datesDiffer && (
-              <>
-                <DetailRow icon="calendar-outline" label={t('plans.dates')} value={fmtRange(o.check_in, o.check_out)} />
-                <DetailSeparator />
-              </>
-            )}
-            {o.fees !== null && o.fees > 0 && o.currency ? (
-              <>
-                <DetailRow icon="cash-outline" label={t('stayOption.fees')} value={formatMoney(o.fees, o.currency)!} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            {o.cancellation_policy ? (
-              <>
-                <DetailRow icon="refresh-outline" label={t('stayOption.cancellation')} value={o.cancellation_policy} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            {o.review_count !== null ? (
-              <>
-                <DetailRow icon="chatbubble-outline" label={t('stayOption.reviews')} value={`${o.review_count.toLocaleString(appLocale())}`} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            {o.amenities.length > 0 ? (
-              <>
-                <DetailRow icon="checkmark-circle-outline" label={t('stayOption.has')} value={o.amenities.map((a) => t(`amenities.${a}`)).join(', ')} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            {o.risks ? (
-              <>
-                <DetailNotes icon="warning-outline" label={t('plans.risks')} text={o.risks} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            {o.notes ? (
-              <>
-                <DetailNotes text={o.notes} />
-                <DetailSeparator />
-              </>
-            ) : null}
-            <DetailRow
-              icon="ribbon-outline"
-              label={t('plans.yourScore')}
-              value={o.score !== null ? t('stayOption.yourScoreValue', { score: amountText(o.score) }) : t('stayOption.notScored')}
-            />
-            {o.last_checked_at ? (
-              <>
-                <DetailSeparator />
-                <DetailRow icon="time-outline" label={t('stayOption.checked')} value={new Date(o.last_checked_at).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' })} />
-              </>
-            ) : null}
-          </DetailCard>
-        </View>
-
-        <View style={styles.section}>
-          {o.url ? (
-            <LinkCard icon="open-outline" title={o.platform ? t('stayOption.openOn', { platform: o.platform }) : t('stayOption.openListing')} sub={o.url.replace(/^https?:\/\/(www\.)?/, '')} onPress={() => Linking.openURL(o.url!)} />
-          ) : null}
-          {o.address ? (
-            <LinkCard icon="navigate-outline" title={t('stayOption.directions')} sub={o.address} onPress={() => Linking.openURL(mapsUrl(o.address!))} />
-          ) : null}
-        </View>
-
-        {!readOnly && !booked && (
-          <View style={styles.cta}>
-            <CloudyButton onPress={toBooking} style={styles.ctaButton} innerStyle={styles.ctaInner}>
-              <Text style={styles.ctaText}>{t('plans.bookThisPlace')}</Text>
-            </CloudyButton>
-            <Text style={styles.ctaFoot}>{picked ? t('stayOption.pickedFoot') : t('stayOption.orPickFoot')}</Text>
+        {/* Hero, as on a thing to do: the listing's picture, or where it is on the map. */}
+        {(o.image_url || point) && (
+          <View style={[styles.hero, !!o.image_url && styles.heroTall]}>
+            <StayPicture photo={o.image_url} point={point} />
           </View>
         )}
 
+        <View style={[styles.header, !(o.image_url || point) && styles.headerAlone]}>
+          <Text style={styles.title}>{o.name}</Text>
+          {o.platform || o.address ? <Text style={styles.where}>{[o.platform, o.address].filter(Boolean).join(' · ')}</Text> : null}
+        </View>
+
+        {tiles.length > 0 && <StatRow style={styles.statsRow}>{tiles}</StatRow>}
+
+        {(o.url || !readOnly) && (
+          <View style={styles.section}>
+            {o.url ? <LinkCard icon="open-outline" title={o.platform ? t('stays.openOn', { platform: o.platform }) : t('stays.openLink')} sub={t('stays.openSub')} onPress={() => Linking.openURL(o.url!)} /> : null}
+            {!readOnly && <SlotCard icon="checkmark-outline" title={t('stays.iBooked')} sub={t('stays.iBookedSub')} onPress={book} />}
+          </View>
+        )}
+
+        {rows.length > 0 && (
+          <View style={styles.section}>
+            <SectionLabel>{t('stays.details')}</SectionLabel>
+            <DetailCard>
+              {rows.map(([icon, label, value, paragraph], i) => (
+                <Fragment key={label}>
+                  {i > 0 && <DetailSeparator />}
+                  {paragraph ? <DetailNotes icon={icon} label={label} text={value!} /> : <DetailRow icon={icon} label={label} value={value!} />}
+                </Fragment>
+              ))}
+            </DetailCard>
+          </View>
+        )}
+
+        {address && (
+          <View style={styles.section}>
+            <LinkCard icon="navigate-outline" title={t('stays.directions')} sub={address} onPress={() => Linking.openURL(mapsUrl(address))} />
+          </View>
+        )}
+
+        {/* Actions, as on a stop: plain words at the end. */}
         {!readOnly && (
           <View style={styles.actions}>
-            {!booked && (
-              <TouchableOpacity onPress={picked ? unpick : pick} activeOpacity={0.5}>
-                <Text style={styles.actionText}>{picked ? t('stayOption.unpick') : t('stayOption.pick')}</Text>
-              </TouchableOpacity>
-            )}
             <TouchableOpacity onPress={edit} activeOpacity={0.5}>
               <Text style={styles.actionText}>{t('common.edit')}</Text>
             </TouchableOpacity>
@@ -216,17 +167,16 @@ export default function StayOptionSheet() {
 // Same measures as the stop's sheet (stop-info.tsx).
 const styles = StyleSheet.create({
   content: { paddingBottom: 60 },
-  header: { alignItems: 'center', paddingTop: 32, paddingBottom: 4, paddingHorizontal: 24, gap: 2 },
+  // Same as on a thing to do (activity.tsx).
+  hero: { height: 240, borderRadius: 20, borderCurve: 'continuous', overflow: 'hidden', marginHorizontal: 16, marginTop: 24, backgroundColor: Colors.surfaceSecondary },
+  heroTall: { height: 300 },
+  header: { alignItems: 'center', paddingTop: 20, paddingBottom: 4, paddingHorizontal: 24, gap: 2 },
+  headerAlone: { paddingTop: 32 },
   title: { ...Typography.displayMedium, fontSize: FontSize.title1, fontWeight: '700', textAlign: 'center' },
   where: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, marginTop: 2, textAlign: 'center' },
   statsRow: { marginHorizontal: 16, marginTop: 20 },
   section: { marginHorizontal: 16, marginTop: 16, gap: 10 },
-  cta: { marginHorizontal: 16, marginTop: 24, gap: 10 },
-  ctaButton: { width: '100%' },
-  ctaInner: { justifyContent: 'center' },
-  ctaText: { ...Typography.buttonLarge, color: Colors.cloudyButtonText, textAlign: 'center' },
-  ctaFoot: { ...Typography.bodySmall, color: Colors.textTertiary, textAlign: 'center' },
-  actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, marginHorizontal: 16, marginTop: 16, paddingVertical: 14 },
+  actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, marginHorizontal: 16, marginTop: 24, paddingVertical: 14 },
   actionText: { ...Typography.bodyMedium, fontWeight: '600' },
   deleteText: { ...Typography.bodyMedium, color: Colors.error },
 });

@@ -12,7 +12,7 @@
  * plan along) are bundled with it, so what one side accepts the other does.
  */
 
-import { invalid, pickAmount, pickCurrency, pickText, pickUrl } from './accommodationModel';
+import { invalid, pickAmount, pickCoordinate, pickCurrency, pickText, pickUrl } from './accommodationModel';
 
 /**
  * Whether the app shows activities. The data already syncs (the agent can
@@ -107,15 +107,6 @@ function pickChoice<T extends string>(value: unknown, fallback: T, field: string
     return invalid(field, `${field} must be one of ${choices.join(', ')}.`);
   }
   return value as T;
-}
-
-function pickCoordinate(value: unknown, fallback: number | null, field: string, limit: number): number | null {
-  if (value === undefined) return fallback;
-  if (value === null) return null;
-  if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > limit) {
-    return invalid(field, `${field} must be a number between -${limit} and ${limit}.`);
-  }
-  return value;
 }
 
 /** The editable fields of an activity. */

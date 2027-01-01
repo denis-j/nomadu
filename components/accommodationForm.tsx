@@ -5,18 +5,8 @@ import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
 import { Dropdown } from './Dropdown';
 import { FormField, FormSeparator } from './FormField';
-import { StatusChip } from './SheetRows';
 import { currencyChoices, promptCurrency } from '../lib/currencies';
-import { amountText } from '../lib/amounts';
 import { useTranslation } from '../contexts/LanguageContext';
-
-type TFunc = (key: string, params?: Record<string, string | number>) => string;
-import {
-
-  primaryOption,
-  type AccommodationPlan,
-  type AccommodationStatus,
-} from '../lib/accommodationModel';
 
 /**
  * The rows the stay's sheets and the things-to-do form are built from,
@@ -26,80 +16,6 @@ import {
  * checkmark. While a row has focus it ignores the value coming from
  * outside, so a save of the previous row never wipes what is being typed.
  */
-
-// ─── Status ──────────────────────────────────────────────────────────────────
-
-/**
- * Two shades, no traffic light: black once there is a place (picked,
- * booked, stayed), grey while there is not. The app says things in black
- * and grey; colour is for the visa and tax warnings and nothing else.
- */
-export function statusColor(status: AccommodationStatus): string {
-  switch (status) {
-    case 'selected':
-    case 'booked':
-    case 'checked_in':
-    case 'completed':
-      return Colors.text;
-    default:
-      return Colors.textSecondary;
-  }
-}
-
-/** The status as the "8d" pill on the itinerary: grey capsule, short word. */
-export function StatusBadge({ status, size = 'regular', onPress }: { status: AccommodationStatus; size?: 'regular' | 'small'; onPress?: () => void }) {
-  const { t } = useTranslation();
-  return <StatusChip label={t(`accStatus.${status}`)} muted={statusColor(status) !== Colors.text} size={size} onPress={onPress} />;
-}
-
-/** "Booked", "3 options", "Needs a place": the stop card's chip, short enough for one line. */
-export function planChipShort(plan: AccommodationPlan, t: TFunc): string {
-  if (!plan.needed) return t('accommodation.noPlaceNeeded');
-  switch (plan.status) {
-    case 'open':
-      return t('accommodation.needsPlace');
-    case 'searching':
-      return t('accommodation.searching');
-    case 'options_available':
-    case 'deciding':
-      return plan.options.length === 1 ? t('accommodation.oneOption') : t('accommodation.manyOptions', { count: plan.options.length });
-    case 'selected':
-      return t('accommodation.pickedChip');
-    case 'booked':
-      return t('accommodation.bookedChip');
-    case 'checked_in':
-      return t('accommodation.checkedInChip');
-    case 'completed':
-      return t('accommodation.stayedChip');
-    case 'cancelled':
-      return t('accommodation.cancelledChip');
-  }
-}
-
-/** "Booked · Loft in Tay Ho", "3 options", "Needs a place": the same with the place's name, for the stop's sheet. */
-export function planChipText(plan: AccommodationPlan, t: TFunc): string {
-  if (!plan.needed) return t('accommodation.noPlaceNeeded');
-  const primary = primaryOption(plan);
-  switch (plan.status) {
-    case 'open':
-      return t('accommodation.needsPlace');
-    case 'searching':
-      return t('accommodation.searching');
-    case 'options_available':
-    case 'deciding':
-      return plan.options.length === 1 ? t('accommodation.oneOption') : t('accommodation.manyOptions', { count: plan.options.length });
-    case 'selected':
-      return primary ? t('accommodation.pickedName', { name: primary.name }) : t('accommodation.pickedChip');
-    case 'booked':
-      return primary ? t('accommodation.bookedName', { name: primary.name }) : t('accommodation.bookedChip');
-    case 'checked_in':
-      return t('accommodation.checkedInChip');
-    case 'completed':
-      return t('accommodation.stayedChip');
-    case 'cancelled':
-      return t('accommodation.cancelledChip');
-  }
-}
 
 // ─── Drafts ──────────────────────────────────────────────────────────────────
 
@@ -275,27 +191,6 @@ export function parseLink(text: string): string | null {
   const t = text.trim();
   if (!t) return null;
   return /^(?:[^\s/.:@]+\.)+[a-z]{2,}(?:[/?#:]\S*)?$/i.test(t) ? `https://${t}` : t;
-}
-
-/** "4.8" on a 5-point platform, "8.6/10" on a 10-point one. */
-export function ratingText(rating: number | null, scale: 5 | 10): string {
-  if (rating === null) return '';
-  return scale === 10 ? `${amountText(rating)}/10` : amountText(rating);
-}
-
-/**
- * One field for a rating and its scale: "4.8", "8.6/10", "9 / 10". A bare
- * number above 5 can only be out of 10. Anything else is handed on as it
- * is, so the model can say what is wrong with it.
- */
-export function parseRating(text: string, scale: 5 | 10): { rating: number | null | string; rating_scale: 5 | 10 } {
-  const t = text.trim();
-  if (!t) return { rating: null, rating_scale: scale };
-  const m = /^(\d+(?:[.,]\d+)?)\s*(?:\/\s*(5|10))?$/.exec(t);
-  if (!m) return { rating: t, rating_scale: scale };
-  const rating = Number(m[1].replace(',', '.'));
-  const rating_scale = m[2] ? (Number(m[2]) as 5 | 10) : rating > 5 ? 10 : scale;
-  return { rating, rating_scale };
 }
 
 const s = StyleSheet.create({

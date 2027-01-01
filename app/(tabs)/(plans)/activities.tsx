@@ -219,8 +219,8 @@ export default function ActivitiesScreen() {
                   style={({ pressed }) => [styles.groupHead, pressed && { opacity: 0.6 }]}
                 >
                   {g.leg ? <Flag code={g.leg.country_code} size={18} /> : <Ionicons name="pin-outline" size={16} color={Colors.textSecondary} />}
-                  <Text style={styles.groupTitle}>{g.leg ? g.leg.city : t('activities.notPlacedYet')}</Text>
-                  <Text style={styles.groupMeta}>{g.leg ? fmtRange(g.leg.start_date, g.leg.end_date) : t('activities.openToPlace')}</Text>
+                  <Text style={styles.groupTitle} numberOfLines={1}>{g.leg ? g.leg.city : t('activities.notPlaced')}</Text>
+                  <Text style={styles.groupMeta} numberOfLines={1}>{g.leg ? fmtRange(g.leg.start_date, g.leg.end_date) : ''}</Text>
                   <Ionicons name="chevron-forward" size={14} color={Colors.textTertiary} />
                 </Pressable>
               )}
@@ -448,8 +448,8 @@ const styles = StyleSheet.create({
 
   group: { gap: 10 },
   groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
-  groupTitle: { ...Typography.sectionLabel },
-  groupMeta: { ...Typography.caption, color: Colors.textTertiary, flex: 1, fontVariant: ['tabular-nums'] },
+  groupTitle: { ...Typography.sectionLabel, flexShrink: 1 },
+  groupMeta: { ...Typography.caption, color: Colors.textTertiary, flexGrow: 1, fontVariant: ['tabular-nums'] },
   list: { gap: 10 },
 
 

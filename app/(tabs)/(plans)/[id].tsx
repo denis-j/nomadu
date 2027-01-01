@@ -29,17 +29,18 @@ import { useJourney } from '../../../hooks/useJourney';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
 import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
 import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
+import { bedCount, isBooked } from '../../../lib/stayPlan';
 import { consumePendingActivities, consumePendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
 import { myTravellerId, useJourneyExpenses } from '../../../hooks/useExpenses';
 import { ACTIVITIES_UI } from '../../../lib/activityModel';
-import { formatAmount, openBalances, tripTotals } from '../../../lib/expenseModel';
-import { planChipShort, statusColor } from '../../../components/accommodationForm';
+import { formatAmount, openBalances, tileAmount, tripTotals } from '../../../lib/expenseModel';
+import { bedText } from '../../../components/stayText';
 import type { LocalAccommodation } from '../../../lib/accommodations';
 import { TripFacts } from '../../../components/TripFacts';
 import { TripRouteMap } from '../../../components/TripRouteMap';
 import { isPastTrip } from '../../../lib/tripPhase';
-import { DocumentsEntryCard, EntryCard } from '../../../components/JourneyDocuments';
+import { DocumentsEntryTile, EntryGrid, EntryTile } from '../../../components/JourneyDocuments';
 import { GlassDisc } from '../../../components/GlassDisc';
 import { AvatarStack, avatarPeople, avatarStackWidth, type AvatarPerson } from '../../../components/TravellerAvatars';
 import { TravellersContent } from '../../../components/TravellersContent';
@@ -67,7 +68,7 @@ import { stopVisaChip, stopVisaRow, visasAlongTrip, type StopVisa, type TripVisa
 import { getAllUserVisas } from '../../../lib/userVisas';
 import { calculateAllTaxStatuses, TaxStatus } from '../../../lib/taxCalculations';
 import { chainDates, countDays, fromYmd, toYmd, formatDayRange } from '../../../lib/days';
-import { getCountryCode, getCountryName } from '../../../utils/geography';
+import { getCountryCode } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { activeLanguage } from '../../../lib/i18n/locale';
 
@@ -674,12 +675,13 @@ const LegCard = React.memo(function LegCard({
     chips.push({ label: t('trip.taxRiskChip', { days: plannedDays, threshold: TAX_THRESHOLD }), color: Colors.error });
   }
 
-  // Where you sleep, once that is being planned. Grey until there is a
-  // place, black from then on; no third colour. The chips only say; a chip
-  // is too small to hit on a phone, the card opens the stop's sheet and
-  // its big cards lead on from there.
-  if (stay && stay.needed) {
-    chips.push({ label: planChipShort(stay, t), color: statusColor(stay.status), icon: 'bed-outline' });
+  // Where you sleep: black once it is booked, grey while there are places
+  // to choose from. The chips only say; a chip is too small to hit on a
+  // phone, the card opens the stop's sheet and its big cards lead on from
+  // there.
+  const bed = stay ? bedText(stay, t) : null;
+  if (stay && bed) {
+    chips.push({ label: bed, color: isBooked(stay) ? Colors.text : Colors.textSecondary, icon: 'bed-outline' });
   }
   if (ACTIVITIES_UI && activityCount > 0) {
     chips.push({ label: activityCount === 1 ? t('trip.oneThing') : t('trip.manyThings', { count: activityCount }), color: Colors.text, icon: 'sparkles-outline' });
@@ -774,22 +776,25 @@ const LegCard = React.memo(function LegCard({
   !!prev.onDrag === !!next.onDrag
 );
 
-/** "1,240 EUR · you get back 30" under the expenses card; what it is for while empty. */
+/** "You get back 30 EUR" on the expenses tile, the total once nothing is open; what it is for while empty. */
 function expensesSummary(list: { amount: number; currency: string; paid_by: string | null; shares: { traveller_id: string; amount: number }[]; deleted: boolean }[], meId: string | null, travellers: number, t: TFunc): string {
   if (list.length === 0) return travellers > 1 ? t('trip.expensesEmptyShared') : t('trip.expensesEmptySolo');
   const sums = tripTotals(list);
-  const main = `${formatAmount(sums[0].total)} ${sums[0].currency}`;
-  const extra = sums.length > 1 ? ` +${sums.length - 1}` : '';
   // As on the expenses page: even in the main currency, another one can still be open.
   const open = openBalances(list, meId);
   const mine = open.find((b) => b.currency === sums[0].currency) ?? open[0];
-  if (!mine) return `${main}${extra} · ${t('trip.allSettled')}`;
-  const amount = `${formatAmount(Math.abs(mine.net))}${mine.currency === sums[0].currency ? '' : ` ${mine.currency}`}`;
-  const you = mine.net > 0 ? t('trip.youGetBack', { amount }) : t('trip.youOwe', { amount });
-  return `${main}${extra} · ${you}`;
+  // Whole units, as on every small tile; a few euros stay exact.
+  const short = (n: number, currency: string) => {
+    if (n < 10) return `${formatAmount(n)} ${currency}`;
+    const { value, unit } = tileAmount(n, currency);
+    return unit ? `${value} ${unit}` : value;
+  };
+  if (!mine) return `${short(sums[0].total, sums[0].currency)}${sums.length > 1 ? ` +${sums.length - 1}` : ''}`;
+  const amount = short(Math.abs(mine.net), mine.currency);
+  return mine.net > 0 ? t('trip.youGetBack', { amount }) : t('trip.youOwe', { amount });
 }
 
-/** "2 booked · 5 ideas" under the things-to-do card; what it is for while empty. */
+/** "2 booked · 5 ideas" on the things-to-do tile, the two that matter most; what it is for while empty. */
 function activitiesSummary(list: { status: string }[], t: TFunc): string {
   if (list.length === 0) return t('trip.activitiesEmpty');
   const n = (st: string) => list.filter((a) => a.status === st).length;
@@ -799,7 +804,19 @@ function activitiesSummary(list: { status: string }[], t: TFunc): string {
     n('idea') ? (n('idea') === 1 ? t('trip.ideaOne', { count: n('idea') }) : t('trip.ideaMany', { count: n('idea') })) : null,
     n('done') ? t('trip.done', { count: n('done') }) : null,
   ];
-  return parts.filter(Boolean).join(' · ');
+  return parts.filter(Boolean).slice(0, 2).join(' · ');
+}
+
+/** "1 of 3 booked" on the places-to-stay tile. */
+function staysSummary(legs: JourneyLeg[], plans: ReadonlyMap<string, LocalAccommodation>, t: TFunc): string {
+  const beds = bedCount(legs, plans, toYmd(new Date()));
+  if (beds.of === 0) {
+    // Over, and never booked: what was saved is still there to look at.
+    const saved = [...plans.values()].reduce((n, p) => n + p.options.length, 0);
+    return saved ? t('stays.saved', { count: saved }) : t('stays.none');
+  }
+  if (beds.booked === 0) return t('stays.noneBooked');
+  return beds.booked < beds.of ? t('stays.someBooked', { booked: beds.booked, of: beds.of }) : t('stays.allBooked');
 }
 
 // ─── Suggestion Leg Card ──────────────────────────────────────────────────────
@@ -1060,7 +1077,7 @@ function AISuggestionsSection({
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 export default function JourneyDetailScreen() {
-  const { t, language, countryName } = useTranslation();
+  const { t, language } = useTranslation();
   const router = useRouter();
   const { id, travellers: openTravellersParam } = useLocalSearchParams<{ id: string; travellers?: string }>();
   const journeyId = Number(id);
@@ -1072,7 +1089,6 @@ export default function JourneyDetailScreen() {
   const docs = useJourneyDocuments(journeyId);
   const { visas: offeredVisas } = useTripVisaSuggestions(journeyId, docs.documents, docs.loaded);
   const offeredVisaCode = offeredVisas[0]?.country_code ?? null;
-  const offeredVisaCountry = offeredVisaCode ? countryName(getCountryName(offeredVisaCode) ?? offeredVisaCode) : null;
   // A friend's trip: shown as they planned it, nothing here changes it.
   // A friend's trip: followed. The owner can let us plan it too; then it
   // edits like our own, except for who is on it and whether it exists.
@@ -1293,6 +1309,15 @@ export default function JourneyDetailScreen() {
     });
   }, [router, journeyId, journey?.sync_id, readOnly]);
 
+  const openStays = useCallback(() => {
+    if (!journey?.sync_id) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    router.push({
+      pathname: '/(tabs)/(plans)/accommodation',
+      params: { journeyId: String(journeyId), journeySyncId: journey.sync_id, ...(readOnly && { readOnly: '1' }) },
+    });
+  }, [router, journeyId, journey?.sync_id, readOnly]);
+
   const openExpenses = useCallback(() => {
     if (!journey?.sync_id) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1350,7 +1375,7 @@ export default function JourneyDetailScreen() {
       const stay = consumePendingStay();
       if (!stay) return;
       const { readOnly: ro, ...rest } = stay;
-      const t = setTimeout(() => router.push({ pathname: '/(tabs)/(plans)/accommodation', params: { ...rest, ...(ro && { readOnly: '1' }) } }), 350);
+      const t = setTimeout(() => router.push({ pathname: '/(tabs)/(plans)/accommodation', params: { journeyId: String(journeyId), ...rest, ...(ro && { readOnly: '1' }) } }), 350);
       return () => clearTimeout(t);
     }, [router, journeyId]),
   );
@@ -1524,25 +1549,24 @@ export default function JourneyDetailScreen() {
       ) : (
         <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
       )}
-      <DocumentsEntryCard journeyId={journeyId} documents={docs.documents} travellers={docs.travellers} visaCountry={offeredVisaCountry} visaCode={offeredVisaCode} />
-      {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
-        <EntryCard
-          icon="sparkles-outline"
-          title={t('nav.thingsToDo')}
-          sub={activitiesSummary(activities, t)}
-          count={activities.length}
-          onPress={() => openActivities()}
-        />
-      )}
-      {legs.length > 0 && (!readOnly || expenses.length > 0) && (
-        <EntryCard
-          icon="receipt-outline"
-          title={t('nav.expenses')}
-          sub={expensesSummary(expenses, myTravellerId(docs.travellers, docs.uid, docs.owner), docs.travellers.length, t)}
-          count={expenses.length}
-          onPress={openExpenses}
-        />
-      )}
+      <EntryGrid>
+        <DocumentsEntryTile journeyId={journeyId} documents={docs.documents} visaCode={offeredVisaCode} />
+        {/* There before the stays are read, or the tiles after it would jump. */}
+        {legs.length > 0 && ((!readOnly && !past) || [...stays.values()].some((s) => bedText(s, t))) && (
+          <EntryTile icon="bed-outline" title={t('stays.title')} sub={staysLoaded ? staysSummary(legs, stays, t) : ''} onPress={openStays} />
+        )}
+        {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
+          <EntryTile icon="sparkles-outline" title={t('nav.thingsToDo')} sub={activitiesSummary(activities, t)} onPress={() => openActivities()} />
+        )}
+        {legs.length > 0 && (!readOnly || expenses.length > 0) && (
+          <EntryTile
+            icon="receipt-outline"
+            title={t('nav.expenses')}
+            sub={expensesSummary(expenses, myTravellerId(docs.travellers, docs.uid, docs.owner), docs.travellers.length, t)}
+            onPress={openExpenses}
+          />
+        )}
+      </EntryGrid>
       {legs.length > 0 && timelineTop > 0 && lineHeight > 0 && (
         <View pointerEvents="none" style={[styles.timelineLine, { top: timelineTop, height: lineHeight }]}>
           <LinearGradient
@@ -1553,7 +1577,7 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </View>
-  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, offeredVisaCountry, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses]);
+  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, offeredVisaCode, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses, stays, staysLoaded, openStays]);
 
   const chainedSuggestions = useMemo(() => suggestions.map((s) => chainedSuggestion(s, legs)), [suggestions, legs]);
 

@@ -180,6 +180,9 @@ const accommodationOption = {
     platform: text(40, 'Where it was found'),
     url: { type: ['string', 'null'], format: 'uri', description: 'http(s) link to the listing' },
     address: text(200, 'Address or area'),
+    latitude: { type: ['number', 'null'], minimum: -90, maximum: 90, description: 'With longitude: the place gets its price on the map' },
+    longitude: { type: ['number', 'null'], minimum: -180, maximum: 180 },
+    image_url: { type: ['string', 'null'], format: 'uri', description: 'A picture of the place: its card in the app. Without one the card shows a map.' },
     check_in: { ...date, description: 'Defaults to the plan\'s check_in' },
     check_out: { ...date, description: 'Defaults to the plan\'s check_out; must be after check_in' },
     total_price: money('For the whole stay, fees included if the platform shows it that way'),
@@ -309,7 +312,7 @@ const accommodationExample = {
   dates_match_stop: true,
   requirements: { type: 'apartment', budget_per_night: 40, budget_total: null, currency: 'USD', areas: ['tay ho', 'old quarter'], min_requirements: 'private bathroom', work_requirements: 'stable wifi, quiet, a desk', amenities: ['wifi', 'desk', 'ac'], dates_flexible: false, notes: null },
   options: [
-    { id: '9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f', name: 'Loft in Tay Ho', platform: 'Airbnb', url: 'https://www.airbnb.com/rooms/1', address: 'Tay Ho, Hanoi', check_in: '2026-11-01', check_out: '2026-11-05', total_price: 152, price_per_night: 38, currency: 'USD', fees: 18, rating: 4.9, rating_scale: 5, review_count: 88, cancellation_policy: 'free until 3 days before', amenities: ['wifi', 'desk', 'ac', 'kitchen'], score: 8.5, risks: 'no reviews from the last 6 months', notes: 'host replies within an hour', last_checked_at: '2026-09-18T10:00:00.000Z', sort_order: 0 },
+    { id: '9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f', name: 'Loft in Tay Ho', platform: 'Airbnb', url: 'https://www.airbnb.com/rooms/1', address: 'Tay Ho, Hanoi', latitude: 21.0667, longitude: 105.8231, image_url: null, check_in: '2026-11-01', check_out: '2026-11-05', total_price: 152, price_per_night: 38, currency: 'USD', fees: 18, rating: 4.9, rating_scale: 5, review_count: 88, cancellation_policy: 'free until 3 days before', amenities: ['wifi', 'desk', 'ac', 'kitchen'], score: 8.5, risks: 'no reviews from the last 6 months', notes: 'host replies within an hour', last_checked_at: '2026-09-18T10:00:00.000Z', sort_order: 0 },
   ],
   selected_option_id: '9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f',
   booking: null,

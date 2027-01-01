@@ -70,7 +70,8 @@ function plane(route: RoutePoint[]): XY[] {
   return route.map((p, i) => ({ x: xs[i] < start ? xs[i] + 1 : xs[i], y: mercY(p.latitude) }));
 }
 
-export function frameRoute(route: RoutePoint[], width: number, height: number, insets: Insets): RouteFrame {
+/** `least` is the smallest piece of the world the frame shows, across its width (1 is all of it). */
+export function frameRoute(route: RoutePoint[], width: number, height: number, insets: Insets, least = MIN_WORLD): RouteFrame {
   if (route.length === 0 || width <= 0 || height <= 0) return { region: null, points: [] };
   const pts = plane(route);
   const minX = Math.min(...pts.map((p) => p.x));
@@ -81,7 +82,7 @@ export function frameRoute(route: RoutePoint[], width: number, height: number, i
   const innerH = Math.max(1, height - insets.top - insets.bottom);
 
   // World units per point of the picture, the same in both directions.
-  const unit = Math.max((maxX - minX) / innerW, (maxY - minY) / innerH, MIN_WORLD / width);
+  const unit = Math.max((maxX - minX) / innerW, (maxY - minY) / innerH, least / width);
   const left = (minX + maxX) / 2 - (insets.left + innerW / 2) * unit;
   let top = (minY + maxY) / 2 - (insets.top + innerH / 2) * unit;
   const worldW = width * unit;

@@ -14,7 +14,7 @@ import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
 import * as Haptics from 'expo-haptics';
 import { deleteJourneyLeg, parseDate } from '../../../lib/database';
 import { Flag } from '../../../components/Flag';
-import { StatusBadge, planChipText } from '../../../components/accommodationForm';
+import { bedText, nightsText } from '../../../components/stayText';
 import { SectionLabel } from '../../../components/visaForm';
 import { StatRow, StatTile } from '../../../components/StatTile';
 import { CityTips } from '../../../components/MarkdownTips';
@@ -30,7 +30,8 @@ import { setPendingActivities, setPendingStay } from '../../../lib/accommodation
 import { useJourneyActivities } from '../../../hooks/useActivities';
 import { DetailCard, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
 import { ACTIVITIES_UI } from '../../../lib/activityModel';
-import { formatMoney, nightsBetween, primaryOption } from '../../../lib/accommodationModel';
+import { primaryOption } from '../../../lib/accommodationModel';
+import { isBooked } from '../../../lib/stayPlan';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { activeLanguage, appLocale } from '../../../lib/i18n/locale';
@@ -96,18 +97,6 @@ function visaLabel(rule: VisaRule | null, t: TFunc): string | null {
   return rule.allowedDays > 0 ? t('stopInfo.visaFreeDays', { n: rule.allowedDays }) : t('stopInfo.visaFree');
 }
 
-/** The second line of the stay card: nights, the pick, what it costs. */
-function staySummary(plan: NonNullable<ReturnType<typeof useAccommodation>['plan']>, t: TFunc): string {
-  const nights = nightsBetween(plan.check_in, plan.check_out);
-  const parts = [`${nights} ${nights === 1 ? t('stopInfo.nightSingular') : t('stopInfo.nightPlural')}`];
-  const primary = primaryOption(plan);
-  const price = plan.booking ? formatMoney(plan.booking.price, plan.booking.currency) : primary ? formatMoney(primary.total_price, primary.currency) : null;
-  if (price) parts.push(price);
-  else if (plan.requirements.budget_per_night && plan.requirements.currency) parts.push(t('stopInfo.upToNight', { amount: formatMoney(plan.requirements.budget_per_night, plan.requirements.currency)! }));
-  if (!primary && plan.options.length) parts.push(t('stopInfo.toCompare', { count: plan.options.length }));
-  return parts.join(' · ');
-}
-
 // ─── Screen ──────────────────────────────────────────────────────────────────
 
 export default function StopInfoScreen() {
@@ -128,6 +117,8 @@ export default function StopInfoScreen() {
   const { byStop: activitiesByStop } = useJourneyActivities(params.journeySyncId, stopIds);
   const things = params.stopSyncId ? activitiesByStop.get(params.stopSyncId) ?? [] : [];
   const readOnly = params.readOnly === '1';
+  const bed = stay && isBooked(stay) ? stay : null;
+  const saved = stay ? bedText(stay, t) : null;
 
   // What the itinerary's card says: only the whole trip knows how many days
   // are left here. Without an answer, the rule for this passport.
@@ -161,16 +152,7 @@ export default function StopInfoScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     // Not a replace: the journey screen pushes the page once this sheet is
     // gone (see accommodationBridge for why).
-    setPendingStay({
-      stopSyncId: params.stopSyncId,
-      journeySyncId: params.journeySyncId,
-      city,
-      country,
-      countryCode,
-      start: params.start,
-      end: params.end,
-      readOnly,
-    });
+    setPendingStay({ stopSyncId: params.stopSyncId, journeySyncId: params.journeySyncId, readOnly });
     nav.goBack();
   };
 
@@ -268,15 +250,13 @@ export default function StopInfoScreen() {
           </DetailCard>
         </View>
 
-        {/* Where to stay. On a friend's trip only once they planned something. */}
-        {params.stopSyncId && params.journeySyncId && (!readOnly || stay) ? (
+        {/* Where to stay. On a friend's trip only once they have a place. */}
+        {params.stopSyncId && params.journeySyncId && (!readOnly || saved) ? (
           <View style={styles.section}>
             <LinkCard
               icon="bed-outline"
-              // The place by name once there is one; the badge says how far it is.
-              title={stay ? primaryOption(stay)?.name ?? planChipText(stay, t) : t('stopInfo.whereToStay')}
-              sub={stay ? staySummary(stay, t) : t('stopInfo.reqOptionsBooking')}
-              right={stay && stay.needed ? <StatusBadge status={stay.status} size="small" /> : undefined}
+              title={(bed && primaryOption(bed)?.name) ?? t('stopInfo.whereToStay')}
+              sub={bed ? t('stays.bookedNights', { nights: nightsText(bed.check_in, bed.check_out, t) }) : saved ?? t('stopInfo.searchOrAdd')}
               onPress={openAccommodation}
             />
           </View>

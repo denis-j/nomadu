@@ -5,14 +5,7 @@ import { localIsNewer } from './syncTime';
 import { localChanged } from './syncTrigger';
 import {
   EMPTY_REQUIREMENTS,
-  addOption,
   createPlan,
-  removeOption,
-  saveBooking,
-  selectOption,
-  setStatus,
-  updateOption,
-  updatePlan,
   type AccommodationBooking,
   type AccommodationOption,
   type AccommodationPlan,
@@ -67,6 +60,9 @@ interface OptionRow {
   platform: string | null;
   url: string | null;
   address: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  image_url: string | null;
   check_in: string;
   check_out: string;
   total_price: number | null;
@@ -106,6 +102,9 @@ function optionFromRow(r: OptionRow): AccommodationOption {
     platform: r.platform,
     url: r.url,
     address: r.address,
+    latitude: r.latitude,
+    longitude: r.longitude,
+    image_url: r.image_url,
     check_in: r.check_in,
     check_out: r.check_out,
     total_price: r.total_price,
@@ -265,8 +264,8 @@ async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, update
       `INSERT INTO accommodation_options
          (accommodation_id, sync_id, name, platform, url, address, check_in, check_out, total_price, price_per_night,
           currency, fees, rating, rating_scale, review_count, cancellation_policy, amenities, score, risks, notes,
-          last_checked_at, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          last_checked_at, sort_order, latitude, longitude, image_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(sync_id) DO UPDATE SET
          accommodation_id = excluded.accommodation_id, name = excluded.name, platform = excluded.platform,
          url = excluded.url, address = excluded.address, check_in = excluded.check_in, check_out = excluded.check_out,
@@ -274,11 +273,14 @@ async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, update
          fees = excluded.fees, rating = excluded.rating, rating_scale = excluded.rating_scale,
          review_count = excluded.review_count, cancellation_policy = excluded.cancellation_policy,
          amenities = excluded.amenities, score = excluded.score, risks = excluded.risks, notes = excluded.notes,
-         last_checked_at = excluded.last_checked_at, sort_order = excluded.sort_order`,
+         last_checked_at = excluded.last_checked_at, sort_order = excluded.sort_order,
+         latitude = excluded.latitude, longitude = excluded.longitude, image_url = excluded.image_url`,
       [
         row.id, o.id, o.name, o.platform, o.url, o.address, o.check_in, o.check_out, o.total_price, o.price_per_night,
         o.currency, o.fees, o.rating, o.rating_scale, o.review_count, o.cancellation_policy, JSON.stringify(o.amenities),
         o.score, o.risks, o.notes, o.last_checked_at, o.sort_order,
+        // A plan from a server or an app that does not know these yet comes without them.
+        o.latitude ?? null, o.longitude ?? null, o.image_url ?? null,
       ],
     );
   }
@@ -304,64 +306,25 @@ async function writeLocal(plan: AccommodationPlan): Promise<LocalAccommodation> 
     await db.runAsync('UPDATE accommodations SET dirty = 1 WHERE sync_id = ?', [plan.id]);
   }
   localChanged();
-  return requirePlan(plan.id);
+  return (await getAccommodationForStop(plan.id))!;
 }
 
-async function requirePlan(stopSyncId: string): Promise<LocalAccommodation> {
-  const plan = await getAccommodationForStop(stopSyncId);
-  if (!plan) throw new Error('No accommodation plan for this stop.');
-  return plan;
-}
-
-/** Start planning a place for a stop. A plan that already exists is returned as is. */
-export async function startAccommodation(
+/**
+ * One change to a stop's plan, made by the model's rules (`accommodationModel.ts`,
+ * `stayPlan.ts`). A plan that does not exist yet is begun in memory and stored
+ * with the change: what the model refuses leaves nothing behind.
+ */
+export async function changeAccommodation(
   journeySyncId: string,
   stop: { sync_id: string; start_date: string; end_date: string },
-  input: unknown = {},
+  change: (plan: AccommodationPlan) => AccommodationPlan,
 ): Promise<LocalAccommodation> {
-  const existing = await getAccommodationForStop(stop.sync_id);
-  if (existing) return existing;
-  const plan = createPlan(journeySyncId, { id: stop.sync_id, start_date: stop.start_date, end_date: stop.end_date }, input);
-  return writeLocal(plan);
+  const plan = (await getAccommodationForStop(stop.sync_id)) ?? createPlan(journeySyncId, { id: stop.sync_id, start_date: stop.start_date, end_date: stop.end_date });
+  return writeLocal(change(plan));
 }
 
-export async function updateAccommodation(stopSyncId: string, input: unknown): Promise<LocalAccommodation> {
-  return writeLocal(updatePlan(await requirePlan(stopSyncId), input));
-}
-
-export async function setAccommodationStatus(stopSyncId: string, status: AccommodationStatus): Promise<LocalAccommodation> {
-  return writeLocal(setStatus(await requirePlan(stopSyncId), status));
-}
-
-export async function addAccommodationOption(stopSyncId: string, input: unknown): Promise<LocalAccommodation> {
-  return writeLocal(addOption(await requirePlan(stopSyncId), input, Crypto.randomUUID()));
-}
-
-export async function updateAccommodationOption(stopSyncId: string, optionId: string, input: unknown): Promise<LocalAccommodation> {
-  return writeLocal(updateOption(await requirePlan(stopSyncId), optionId, input));
-}
-
-export async function removeAccommodationOption(stopSyncId: string, optionId: string): Promise<LocalAccommodation> {
-  return writeLocal(removeOption(await requirePlan(stopSyncId), optionId));
-}
-
-export async function selectAccommodationOption(stopSyncId: string, optionId: string | null): Promise<LocalAccommodation> {
-  return writeLocal(selectOption(await requirePlan(stopSyncId), optionId));
-}
-
-export async function saveAccommodationBooking(stopSyncId: string, input: unknown): Promise<LocalAccommodation> {
-  return writeLocal(saveBooking(await requirePlan(stopSyncId), input));
-}
-
-/** Tombstone: the plan disappears from the app and, through the sync, from the agent. */
-export async function deleteAccommodation(stopSyncId: string): Promise<void> {
-  const db = await getDatabase();
-  await db.runAsync(
-    'UPDATE accommodations SET deleted = 1, updated_at = ?, dirty = CASE WHEN followed = 1 THEN 1 ELSE dirty END WHERE sync_id = ?',
-    [nowIso(), stopSyncId],
-  );
-  localChanged();
-}
+/** The id a new place gets, for `addPlace`. */
+export const newPlaceId = (): string => Crypto.randomUUID();
 
 // ─── Sync ────────────────────────────────────────────────────────────────────
 // One cloud document per plan with the options embedded, compared as a whole

@@ -1,548 +1,497 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, LayoutAnimation, Linking, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, LayoutAnimation, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { PlaceMap } from '../../../components/activities/PlaceMap';
 import { Dropdown } from '../../../components/Dropdown';
+import { EmptyState } from '../../../components/EmptyState';
 import { Flag } from '../../../components/Flag';
 import { MissingRoute } from '../../../components/MissingRoute';
+import { PillRow } from '../../../components/PillRow';
+import { PosterCard } from '../../../components/PosterCard';
 import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard, SectionControl, SectionHead, SlotCard, StatusChip } from '../../../components/SheetRows';
-import { StatRow, StatTile } from '../../../components/StatTile';
+import { StayPicture, StayPoster } from '../../../components/StayPoster';
+import { StaysMap } from '../../../components/StaysMap';
+import { mapsUrl, nightsText, placeLine } from '../../../components/stayText';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
-import { useAccommodation } from '../../../hooks/useAccommodations';
-import {
-  deleteAccommodation,
-  setAccommodationStatus,
-  startAccommodation,
-  updateAccommodation,
-  type LocalAccommodation,
-} from '../../../lib/accommodations';
-import {
-  STATUS_LABELS,
-  createPlan,
-  defaultStay,
-  formatMoney,
-  nightsBetween,
-  optionNightlyPrice,
-  primaryOption,
-  sortOptions,
-  staysMatchStop,
-  type AccommodationOption,
-  type AccommodationPlan,
-  type AccommodationRequirements,
-  type AccommodationStatus,
-} from '../../../lib/accommodationModel';
-import { toYmd, formatDayRange } from '../../../lib/days';
+import { useTranslation } from '../../../contexts/LanguageContext';
+import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
+import { useLinkPictures } from '../../../hooks/useLinkPictures';
+import { defaultStay, formatMoney, primaryOption, staysMatchStop, updatePlan, type AccommodationOption, type AccommodationPlan } from '../../../lib/accommodationModel';
+import { changeAccommodation } from '../../../lib/accommodations';
 import { askGeocoder, isJustTheCity } from '../../../lib/activityPlaces';
 import { amountText } from '../../../lib/amounts';
-import { formatAmount } from '../../../lib/expenseModel';
-import { cityCoords } from '../../../lib/geocoding';
-import { showToast } from '../../../lib/toast';
-import { useTranslation } from '../../../contexts/LanguageContext';
+import { getJourneyWithLegs, type JourneyLeg, type JourneyWithLegs } from '../../../lib/database';
+import { formatDayRange, toYmd } from '../../../lib/days';
 import { errorText } from '../../../lib/i18n/errorText';
-
-type TFunc = (key: string, params?: Record<string, string | number>) => string;
+import { listingIdOf } from '../../../lib/stayFinder';
+import { useHunt } from '../../../lib/stayFinderStore';
+import { exactAddress, hasDetails, isBooked, openingStop, orderPlaces, unbook, withPictures, withSeen } from '../../../lib/stayPlan';
+import { showToast } from '../../../lib/toast';
+import type { RoutePoint } from '../../../lib/tripPhase';
 
 type Params = {
-  stopSyncId: string;
+  /** The journey's local id, for its stops. */
+  journeyId: string;
   journeySyncId: string;
-  city: string;
-  country: string;
-  countryCode: string;
-  start: string;
-  end: string;
+  /** Opened for one stop: its pill is on when the page comes up. */
+  stopSyncId?: string;
   /** '1' on a friend's trip: their plan, shown as it is. */
   readOnly?: string;
 };
 
-type SortKey = 'score' | 'price' | 'rating';
-
-/** The status in a third of the width: the two long names shortened, the rest as they are. */
-
-/** Every write on this page: run it, keep the result, say when it failed. */
-type Apply = (work: () => Promise<LocalAccommodation>, toast?: string) => Promise<void>;
-
-const hasGlass = isLiquidGlassAvailable();
-const GlassCard = hasGlass ? GlassView : View;
-const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
-
-/** "Nov 10 – 13" inside a month, "Nov 28 – Dec 2" across one, as on the itinerary. */
-function fmtRange(start: string, end: string): string {
-  return formatDayRange(start, end);
-}
-
-/** What a person can still say about the status that the plan's data does not already: arrived, stayed, called off, or back on. */
-function statusChoices(plan: AccommodationPlan, t: TFunc): { label: string; status: AccommodationStatus; icon: string }[] {
-  const st = plan.status;
-  if (st === 'cancelled') {
-    const back: AccommodationStatus = plan.booking ? 'booked' : plan.selected_option_id ? 'selected' : plan.options.length ? 'options_available' : 'open';
-    return [{ label: t('accommodation.planAgain'), status: back, icon: 'arrow.uturn.backward' }];
-  }
-  const out: { label: string; status: AccommodationStatus; icon: string }[] = [];
-  if (st === 'booked') out.push({ label: t('accommodation.checkedIn'), status: 'checked_in', icon: 'key' });
-  if (st === 'booked' || st === 'checked_in') out.push({ label: t('accommodation.stayed'), status: 'completed', icon: 'checkmark.circle' });
-  if (st !== 'completed') out.push({ label: t('accommodation.cancelStay'), status: 'cancelled', icon: 'xmark.circle' });
-  return out;
-}
-
-/** "Airbnb · 85 EUR/night · ★ 4.8": the grey line under a place's name. */
-function optionLine(o: AccommodationOption, t: TFunc): string {
-  const nightly = optionNightlyPrice(o);
-  return [
-    o.platform,
-    nightly !== null && o.currency ? `${formatMoney(nightly, o.currency)}${t('accommodation.perNightUnit')}` : null,
-    o.rating !== null ? `★ ${amountText(o.rating)}${o.rating_scale === 10 ? '/10' : ''}` : null,
-  ].filter(Boolean).join(' · ');
-}
-
-/** What was asked for, in two or three lines: the head line, then one line each for the rest. */
-function describeRequirements(req: AccommodationRequirements, t: TFunc): string[] {
-  const head = [
-    req.type ? t(`accType.${req.type}`) : null,
-    req.budget_per_night !== null && req.currency ? t('accommodation.upToNight', { amount: formatMoney(req.budget_per_night, req.currency)! }) : req.budget_total !== null && req.currency ? t('accommodation.upToTotal', { amount: formatMoney(req.budget_total, req.currency)! }) : null,
-    req.areas.length ? t('accommodation.inAreas', { areas: req.areas.join(', ') }) : null,
-  ].filter(Boolean).join(' · ');
-  return [
-    head,
-    req.amenities.length ? req.amenities.map((a) => t(`amenities.${a}`)).join(', ') : null,
-    req.work_requirements ? t('accommodation.forWork', { text: req.work_requirements }) : null,
-    req.min_requirements ? t('accommodation.mustHave', { text: req.min_requirements }) : null,
-    req.dates_flexible ? t('accommodation.datesFlexible') : null,
-    req.notes,
-  ].filter((x): x is string => !!x);
-}
-
-function mapsUrl(address: string): string {
-  const q = encodeURIComponent(address);
-  return Platform.OS === 'ios' ? `http://maps.apple.com/?q=${q}` : `geo:0,0?q=${q}`;
-}
-
-const animate = () => LayoutAnimation.configureNext(LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity));
-
-// ─── Where the place is ──────────────────────────────────────────────────────
-
-type Point = { latitude: number; longitude: number };
-/** A street or two around a place; a city and its surroundings around a stop, as on the stop's sheet. */
-const PLACE_SPAN = 0.012;
-const CITY_SPAN = 0.4;
-
-/** Answers kept for the session: the geocoder is rate-limited and an address does not move. */
-const points = new Map<string, Point | null>();
-
 /**
- * The point for the map on top: the place's address where there is one and
- * the geocoder knows it, else the city. A result that is just the middle of
- * the city means the street was not known, and the city view is the honest
- * picture then.
- */
-function useHeroPoint(address: string | null, city: string, country: string, countryCode: string): { point: Point; span: number } | null {
-  const [hero, setHero] = useState<{ point: Point; span: number } | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const cityKey = `city:${city}|${countryCode}`;
-      const cityPoint = points.has(cityKey) ? points.get(cityKey)! : await cityCoords(city, country, countryCode);
-      points.set(cityKey, cityPoint);
-      let place: Point | null = null;
-      if (address) {
-        const key = `addr:${address}|${city}`;
-        if (points.has(key)) place = points.get(key)!;
-        else {
-          try {
-            const found = await askGeocoder(`${address}, ${city}, ${country}`);
-            if (found && !(await isJustTheCity(found, city, country, countryCode))) place = found;
-            points.set(key, place);
-          } catch {
-            // No connection: not remembered, the next look asks again.
-          }
-        }
-      }
-      if (cancelled) return;
-      if (place) setHero({ point: place, span: PLACE_SPAN });
-      else if (cityPoint) setHero({ point: cityPoint, span: CITY_SPAN });
-      else setHero(null);
-    })();
-    return () => { cancelled = true; };
-  }, [address, city, country, countryCode]);
-  return hero;
-}
-
-// ─── Screen ──────────────────────────────────────────────────────────────────
-
-/**
- * Where to stay at one stop, built like the stop's own sheet: the place on
- * the map with a glass plate, its name centred under it, three tiles, then
- * only as much as the moment needs. Booked: what you need at the door; the
- * places looked at are folded away. Not yet: the places found, with one
- * tap to book, and what you were looking for in a few lines. Nothing is
- * typed into this page; each part has its own sheet.
+ * Where to stay on a trip, built like the things to do: a pill per stop and
+ * below it one of three things, never a mix. Nothing yet: the two ways to
+ * find a place. Places saved: where they are and what they look like, each with
+ * its price. Booked: the page is the bed itself, with what one needs at the door.
  *
- * Until the first change the plan exists only on this screen (`createPlan`
- * in memory); the first write stores it. Opening the page and closing it
- * again leaves nothing behind.
- *
- * Everything here is planning. Nothing on this page writes to the
- * timeline; a booked place becomes a stay only when the phone is there.
+ * Everything here is planning. Nothing on this page writes to the timeline;
+ * a booked place becomes a stay only when the phone is there.
  */
-export default function AccommodationScreen() {
-  const { t, countryName } = useTranslation();
-  const SORT_LABELS_L: Record<SortKey, string> = { score: t('accommodation.sortScore'), price: t('accommodation.sortPrice'), rating: t('accommodation.sortRating') };
-  const TILE_STATUS_L: Record<string, string> = {
-    ...Object.fromEntries(Object.keys(STATUS_LABELS).map((k) => [k, t(`accStatus.${k}`)])),
-    options_available: t('accommodation.statusOptions'),
-    checked_in: t('accommodation.statusCheckedIn'),
-  };
+export default function StaysScreen() {
+  const { t } = useTranslation();
   const router = useRouter();
   const params = useLocalSearchParams<Params>();
-  // A link from outside can be missing any of these; the hooks below run
-  // before the guard further down can bail out, so they get a harmless
-  // stand-in rather than `undefined`.
-  const complete = !!params.stopSyncId && !!params.journeySyncId && !!params.start && !!params.end;
-  const today = toYmd(new Date());
-  const stopSyncId = params.stopSyncId ?? '';
-  const journeySyncId = params.journeySyncId ?? '';
-  const { plan, loaded, setPlan } = useAccommodation(params.stopSyncId);
+  const journeyId = Number(params.journeyId);
   const readOnly = params.readOnly === '1';
-  const [sortBy, setSortBy] = useState<SortKey>('score');
-  const [othersOpen, setOthersOpen] = useState(false);
+  const [journey, setJourney] = useState<JourneyWithLegs | null | undefined>(undefined);
+  const loadJourney = useCallback(() => {
+    if (journeyId) getJourneyWithLegs(journeyId).then(setJourney);
+  }, [journeyId]);
+  useFocusEffect(loadJourney);
+  const { plans, loaded, refresh } = useJourneyAccommodations(journeyId);
 
-  const stop = useMemo(
-    () => ({ start_date: params.start ?? today, end_date: params.end ?? today }),
-    [params.start, params.end, today],
-  );
-  const draft = useMemo(
-    () => createPlan(journeySyncId, { id: stopSyncId, ...stop }),
-    [journeySyncId, stopSyncId, stop],
-  );
-  const view: AccommodationPlan = plan ?? draft;
-  const primary = primaryOption(view);
-  const booking = view.booking;
-  // A booking stands on its own: the place it was for may be off the list, or never on it.
-  const booked = !!booking;
-  const hero = useHeroPoint(booking?.address ?? primary?.address ?? null, params.city ?? '', params.country ?? '', params.countryCode ?? '');
+  const legs = useMemo(() => (journey?.legs ?? []).filter((l) => l.sync_id), [journey]);
+  const [picked, setPicked] = useState<string | null>(params.stopSyncId ?? null);
+  useEffect(() => { if (params.stopSyncId) setPicked(params.stopSyncId); }, [params.stopSyncId]);
+  // Chosen once: a place booked here must not move the page on to the next stop.
+  const ready = journey !== undefined && loaded;
+  if (ready && legs.length && !legs.some((l) => l.sync_id === picked)) setPicked(openingStop(legs, plans, toYmd(new Date()))!.sync_id);
+  const leg = legs.find((l) => l.sync_id === picked) ?? null;
+  const plan = leg ? plans.get(leg.sync_id!) ?? null : null;
 
-  // The first write creates the row (startAccommodation returns an existing
-  // one untouched, so a second write racing the first is harmless).
-  const apply: Apply = useCallback(async (work, toast) => {
-    try {
-      if (!plan) await startAccommodation(journeySyncId, { sync_id: stopSyncId, ...stop });
-      setPlan(await work());
-      if (toast) showToast(toast);
-    } catch (err: any) {
-      showToast(errorText(err, t('plans.couldNotSave')), 'error');
-    }
-  }, [plan, setPlan, journeySyncId, stopSyncId, stop]);
+  if (!params.journeySyncId || !journeyId || journey === null) return <MissingRoute title={t('stays.title')} message={t('documents.tripGone')} />;
+  if (!ready || !leg) return <Stack.Screen options={{ title: t('stays.title') }} />;
 
-  const setStatusTo = (st: string) => {
-    if (st !== view.status) apply(() => setAccommodationStatus(stopSyncId, st as AccommodationStatus));
-  };
-
-  const menuPick = (id: string) => {
-    if (id === 'booking') {
-      openBooking();
-      return;
-    }
-    if (id !== 'remove') return;
-    Alert.alert(t('accommodation.removePlanTitle'), t('accommodation.removePlanBody'), [
-      { text: t('common.cancel'), style: 'cancel' },
-      {
-        text: t('common.remove'),
-        style: 'destructive',
-        onPress: async () => {
-          await deleteAccommodation(stopSyncId);
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-          router.back();
-          showToast(t('accommodation.planRemoved'));
-        },
-      },
-    ]);
-  };
-
-  // The sheets this page opens; each gets what it needs to create the plan
-  // if there is none yet.
-  const sheet = { stopSyncId, journeySyncId, start: params.start, end: params.end, countryCode: params.countryCode, city: params.city };
-  const go = (pathname: string, extra: Record<string, string> = {}) => {
+  const booked = !!plan && isBooked(plan);
+  const empty = !booked && !plan?.options.length;
+  // What the sheets and the search need to know of the stop.
+  const stop = { stopSyncId: leg.sync_id!, journeySyncId: params.journeySyncId, city: leg.city, country: leg.country, countryCode: leg.country_code, start: leg.start_date, end: leg.end_date };
+  const go = (screen: string, extra: Record<string, string> = {}) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.push({ pathname, params: { ...sheet, ...extra } } as any);
+    router.push({ pathname: `/(tabs)/(plans)/${screen}`, params: { ...stop, ...extra, ...(readOnly && { readOnly: '1' }) } } as any);
   };
-  const openRequirements = () => go('/(tabs)/(plans)/stay-requirements');
-  const openOption = (o: AccommodationOption) => go('/(tabs)/(plans)/stay-option', { optionId: o.id, ...(readOnly && { readOnly: '1' }) });
-  const addOption = () => go('/(tabs)/(plans)/stay-option-edit');
-  const openBooking = (o?: AccommodationOption) => go('/(tabs)/(plans)/stay-booking', o ? { optionId: o.id } : {});
-
-  if (!complete) return <MissingRoute title={t('accommodation.stay')} message={t('plans.stayGone')} />;
-  if (!loaded) return <Stack.Screen options={{ title: t('accommodation.stayInCity', { city: params.city ?? '' }) }} />;
-
-  const req = view.requirements;
-  const nights = nightsBetween(view.check_in, view.check_out);
-  const others = sortOptions(view.options.filter((o) => o.id !== primary?.id), sortBy);
-  const choices = plan && !readOnly ? statusChoices(view, t) : [];
-  const datesDiffer = !staysMatchStop(view, stop);
-  const stopStay = defaultStay(stop);
-  const stopNights = nightsBetween(stopStay.check_in, stopStay.check_out);
-  const reqLines = describeRequirements(req, t);
-  const address = booking?.address ?? primary?.address ?? null;
-
-  // The title under the map: the place once there is one, the city before.
-  const title = primary ? primary.name : params.city;
-  const subtitle = primary
-    ? [primary.platform, address].filter(Boolean).join(' · ')
-    : t('accommodation.subtitleCountryNights', { country: countryName(params.country), nights, nightsWord: nights === 1 ? t('accommodation.nightSingular') : t('accommodation.nightPlural') });
-
-  // The third tile: what this stay costs, as far as that is known.
-  const nightly = primary ? optionNightlyPrice(primary) : null;
-  const money = booking && booking.price !== null && booking.currency
-    ? { label: t('accommodation.paid'), value: formatAmount(booking.price), unit: booking.currency }
-    : primary && nightly !== null && primary.currency
-      ? { label: t('plans.perNight'), value: formatAmount(nightly), unit: primary.currency }
-      : req.budget_per_night !== null && req.currency
-        ? { label: t('accommodation.budget'), value: formatAmount(req.budget_per_night), unit: t('accommodation.budgetUnit', { currency: req.currency }) }
-        : { label: t('accommodation.budget'), value: t('accommodation.open') };
-
-  // The booking, one row each; only what is filled in. The address is on
-  // the map and in Directions, what was paid is in the tile. A long check-in
-  // note is a paragraph, not a right-aligned column.
-  const bookingRows: { icon: keyof typeof Ionicons.glyphMap; label: string; value: string }[] = [];
-  if (booking?.booking_reference) bookingRows.push({ icon: 'receipt-outline', label: t('plans.reference'), value: booking.booking_reference });
-  if (booking?.check_in_info) bookingRows.push({ icon: 'log-in-outline', label: t('plans.checkIn'), value: booking.check_in_info });
-  if (booking?.check_out_info) bookingRows.push({ icon: 'log-out-outline', label: t('plans.checkOut'), value: booking.check_out_info });
-  if (booking?.provider_contact) bookingRows.push({ icon: 'call-outline', label: t('plans.contact'), value: booking.provider_contact });
-  const long = (v: string) => v.length > 28;
-
-  const optionRow = (o: AccommodationOption) => (
-    <LinkCard
-      key={o.id}
-      icon="bed-outline"
-      title={o.name}
-      sub={optionLine(o, t) || o.address || undefined}
-      right={o.score !== null ? <StatusChip label={amountText(o.score)} /> : undefined}
-      onPress={() => openOption(o)}
-    />
-  );
-  const sortControl = others.length > 1 ? (
-    <Dropdown right title={t('accommodation.sortBy')} value={sortBy} options={(['score', 'price', 'rating'] as SortKey[]).map((k) => ({ id: k, label: SORT_LABELS_L[k] }))} onPick={(id) => { Haptics.selectionAsync(); setSortBy(id as SortKey); }}>
-      <SectionControl label={SORT_LABELS_L[sortBy]} menu />
-    </Dropdown>
-  ) : undefined;
 
   return (
     <>
       <Stack.Screen
         options={{
-          title: t('accommodation.stayInCity', { city: params.city ?? '' }),
-          // The menu: the booking's form once there is one, and the way out.
-          // Whether a place is needed at all stays an agent's call.
-          headerRight: plan && !readOnly
-            ? () => (
-                <Dropdown
-                  right
-                  options={[
-                    ...(booked ? [{ id: 'booking', label: t('plans.editBooking'), icon: 'square.and.pencil' }] : []),
-                    { id: 'remove', label: t('accommodation.removeThisPlan'), icon: 'trash', destructive: true },
-                  ]}
-                  onPick={menuPick}
-                >
-                  <Ionicons name="ellipsis-horizontal" size={24} color={Colors.text} />
-                </Dropdown>
-              )
-            : undefined,
+          title: t('stays.title'),
+          headerRight: readOnly || booked || (empty && plan?.needed === false)
+            ? undefined
+            : () => <AddPlace stopSyncId={leg.sync_id!} go={go} />,
         }}
       />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content}>
-        {!view.needed ? (
-          <View style={styles.section}>
-            <DetailCard>
-              <DetailRow icon="bed-outline" label={t('plans.place')} value={t('accommodation.noneNeeded')} />
-            </DetailCard>
-            {!readOnly && (
-              <TouchableOpacity onPress={() => apply(() => updateAccommodation(stopSyncId, { needed: true }))} activeOpacity={0.5} style={styles.textAction}>
-                <Text style={styles.textActionLabel}>{t('accommodation.needPlaceHere')}</Text>
-              </TouchableOpacity>
-            )}
+      {/* One list for every state, as on the things to do: the pills stay where they were scrolled to. */}
+      <ScrollView
+        contentInsetAdjustmentBehavior={empty ? 'never' : 'automatic'}
+        alwaysBounceVertical={!empty}
+        contentContainerStyle={[styles.content, empty && styles.contentEmpty]}
+      >
+        {legs.length > 1 && (
+          <View>
+            <PillRow
+              options={legs.map((l) => {
+                const its = plans.get(l.sync_id!);
+                return {
+                  key: l.sync_id!,
+                  label: l.city,
+                  leading: <Flag code={l.country_code} size={18} />,
+                  icon: its && isBooked(its) ? 'checkmark-circle' as const : undefined,
+                  active: l === leg,
+                  onPress: () => setPicked(l.sync_id!),
+                };
+              })}
+            />
           </View>
-        ) : (
-          <>
-            {/* Hero map, as on the stop's sheet: the place once there is one, the city before. */}
-            <View style={styles.mapContainer}>
-              {hero && <PlaceMap latitude={hero.point.latitude} longitude={hero.point.longitude} delta={hero.span} lift={0} style={StyleSheet.absoluteFill} />}
-              <GlassCard {...glassProps} style={[styles.mapOverlay, !hasGlass && styles.mapOverlayFallback]}>
-                {primary ? <Ionicons name="bed-outline" size={22} color={Colors.text} /> : <Flag code={params.countryCode} size={28} />}
-              </GlassCard>
-            </View>
-
-            <View style={styles.header}>
-              <Text style={styles.title}>{title}</Text>
-              {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
-            </View>
-
-            {/* Three facts, as under the title of a stop's sheet. */}
-            <StatRow style={styles.statsRow}>
-              <StatTile
-                label={t('accommodation.status')}
-                value={TILE_STATUS_L[view.status]}
-                options={choices.length ? choices.map((c) => ({ id: c.status, label: c.label, icon: c.icon, destructive: c.status === 'cancelled' })) : undefined}
-                menuTitle={t('accommodation.statusMovesHint')}
-                onPick={choices.length ? setStatusTo : undefined}
-              />
-              <StatTile label={t('accommodation.nights')} value={`${nights}`} unit={fmtRange(view.check_in, view.check_out)} />
-              <StatTile label={money.label} value={money.value} unit={money.unit} />
-            </StatRow>
-
-            {datesDiffer && (
-              <Text style={styles.note}>
-                {t('accommodation.stopRuns', { range: fmtRange(params.start, params.end), nights: stopNights, nightsWord: stopNights === 1 ? t('accommodation.nightSingular') : t('accommodation.nightPlural') })}
-                {!readOnly && (
-                  <Text style={styles.noteLink} onPress={() => apply(() => updateAccommodation(stopSyncId, stopStay), t('accommodation.datesUpdated'))}>{t('accommodation.matchDates')}</Text>
-                )}
-              </Text>
-            )}
-
-            {booked ? (
-              <>
-                {/* Booked: what you need at the door. Everything else is history. */}
-                <Section title={t('nav.booking')}>
-                  {bookingRows.length > 0 || booking!.notes ? (
-                    <DetailCard>
-                      {bookingRows.map((r, i) => (
-                        <View key={r.label}>
-                          {i > 0 && <DetailSeparator />}
-                          {long(r.value) ? <DetailNotes icon={r.icon} label={r.label} text={r.value} /> : <DetailRow icon={r.icon} label={r.label} value={r.value} />}
-                        </View>
-                      ))}
-                      {booking!.notes ? (
-                        <>
-                          {bookingRows.length > 0 && <DetailSeparator />}
-                          <DetailNotes text={booking!.notes} />
-                        </>
-                      ) : null}
-                    </DetailCard>
-                  ) : null}
-                  {booking!.booking_url ? (
-                    <LinkCard icon="receipt-outline" title={t('accommodation.openReservation')} sub={booking!.booking_url.replace(/^https?:\/\/(www\.)?/, '')} onPress={() => Linking.openURL(booking!.booking_url!)} />
-                  ) : null}
-                  {address ? (
-                    <LinkCard icon="navigate-outline" title={t('stayOption.directions')} sub={address} onPress={() => Linking.openURL(mapsUrl(address))} />
-                  ) : null}
-                  {primary ? (
-                    <LinkCard icon="bed-outline" title={t('accommodation.theListing')} sub={optionLine(primary, t) || t('accommodation.priceRatingNotes')} onPress={() => openOption(primary)} />
-                  ) : null}
-                </Section>
-
-                {others.length > 0 && (
-                  <Section
-                    title={others.length === 1 ? t('accommodation.alsoLookedOne') : t('accommodation.alsoLookedMany', { count: others.length })}
-                    right={<SectionControl label={othersOpen ? t('accommodation.hide') : t('accommodation.show')} onPress={() => { Haptics.selectionAsync(); animate(); setOthersOpen((v) => !v); }} />}
-                  >
-                    {othersOpen && others.map(optionRow)}
-                  </Section>
-                )}
-                {!primary && !readOnly && (
-                  <Section title={t('accommodation.places')}>
-                    <SlotCard icon="add" title={t('accommodation.addPlace')} sub={view.options.length ? t('accommodation.oneMoreCompare') : t('accommodation.aHotelFlat')} onPress={addOption} />
-                  </Section>
-                )}
-              </>
-            ) : (
-              <>
-                {/* Not booked yet: the places found come first, one tap from booking. */}
-                {primary && (
-                  <Section title={t('accommodation.picked')}>
-                    {!readOnly && <SlotCard icon="receipt-outline" title={t('accommodation.bookIt')} sub={t('accommodation.bookItSub')} onPress={() => openBooking(primary)} />}
-                    <LinkCard icon="bed-outline" title={t('accommodation.theListing')} sub={optionLine(primary, t) || t('accommodation.priceRatingNotes')} onPress={() => openOption(primary)} />
-                  </Section>
-                )}
-
-                {(others.length > 0 || !readOnly) && (
-                  <Section
-                    title={primary ? (others.length === 1 ? t('accommodation.otherOne') : t('accommodation.otherMany', { count: others.length })) : others.length ? (others.length === 1 ? t('accommodation.placeFoundOne', { count: others.length }) : t('accommodation.placeFoundMany', { count: others.length })) : t('accommodation.places')}
-                    right={sortControl}
-                  >
-                    {others.map(optionRow)}
-                    {!readOnly && (
-                      <SlotCard icon="add" title={t('accommodation.addPlace')} sub={view.options.length ? t('accommodation.oneMoreCompare') : t('accommodation.aHotelFlat')} onPress={addOption} />
-                    )}
-                  </Section>
-                )}
-
-                {(reqLines.length > 0 || !readOnly) && (
-                  <Section title={t('nav.lookingFor')} right={reqLines.length > 0 && !readOnly ? <SectionControl label={t('common.edit')} onPress={openRequirements} /> : undefined}>
-                    {reqLines.length > 0 ? (
-                      <DetailCard>
-                        <View style={styles.lines}>
-                          {reqLines.map((line, i) => (
-                            <Text key={i} selectable style={i === 0 ? styles.lineHead : styles.line}>{line}</Text>
-                          ))}
-                        </View>
-                      </DetailCard>
-                    ) : (
-                      <SlotCard icon="search-outline" title={t('accommodation.sayWhatNeed')} sub={t('accommodation.budgetAreaDesk')} onPress={openRequirements} />
-                    )}
-                  </Section>
-                )}
-              </>
-            )}
-
-            {view.notes ? (
-              <Section title={t('plans.notes')}>
-                <DetailCard>
-                  <Text selectable style={styles.notesText}>{view.notes}</Text>
-                </DetailCard>
-              </Section>
-            ) : null}
-          </>
         )}
+        <StopStay key={leg.sync_id!} leg={leg} plan={plan} journeySyncId={params.journeySyncId} readOnly={readOnly} owner={journey.shared_owner_name ?? null} go={go} onChanged={refresh} />
       </ScrollView>
     </>
   );
 }
 
-/** A part of the stay under a grey heading, as the sections of a stop's sheet. */
-function Section({ title, right, children }: { title: string; right?: React.ReactNode; children: React.ReactNode }) {
+/** Left and right of everything on the page. */
+const MARGIN = 16;
+
+type Go = (screen: string, extra?: Record<string, string>) => void;
+
+/** The plus: the same two ways in as the empty page has, and as a menu like the one on the things to do. */
+function AddPlace({ stopSyncId, go }: { stopSyncId: string; go: Go }) {
+  const { t } = useTranslation();
+  const seen = Object.keys(useHunt(stopSyncId)?.places ?? {}).length;
   return (
-    <View style={styles.section}>
-      <SectionHead title={title} right={right} />
-      {children}
-    </View>
+    <Dropdown
+      right
+      options={[
+        { id: 'stay-search', label: t('stays.search'), subtitle: seen ? t('finder.seenBefore', { count: seen }) : undefined, icon: 'magnifyingglass' },
+        { id: 'stay-option-edit', label: t('stays.addManually'), icon: 'square.and.pencil' },
+      ]}
+      onPick={(screen) => go(screen)}
+    >
+      <View hitSlop={12} accessibilityRole="button" accessibilityLabel={t('stays.add')}>
+        <Ionicons name="add" size={26} color={Colors.text} />
+      </View>
+    </Dropdown>
   );
 }
 
-// Same measures as the stop's sheet (stop-info.tsx).
+/** What there is for one stop. */
+function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChanged }: { leg: JourneyLeg; plan: AccommodationPlan | null; journeySyncId: string; readOnly: boolean; owner: string | null; go: Go; onChanged: () => Promise<void> }) {
+  const { t } = useTranslation();
+  const width = useWindowDimensions().width - 2 * MARGIN;
+  const hunt = useHunt(leg.sync_id!);
+  const stop = { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date };
+
+  // Filed before the search knew its picture: shown at once, and kept for the other devices and friends.
+  const plan = filed && hunt && !readOnly ? withSeen(filed, hunt.places) : filed;
+  const more = plan !== filed;
+  useEffect(() => {
+    if (!more || !hunt) return;
+    changeAccommodation(journeySyncId, { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date }, (p) => withSeen(p, hunt.places))
+      .then(onChanged)
+      .catch((error) => console.error('Failed to keep the pictures:', error));
+    // Once per gap, not on every place the search takes in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [more]);
+
+  // A place filed with a link only: the picture its page shows in a messenger, too.
+  const photoOf = useLinkPictures(plan?.options ?? [], !readOnly);
+  const found = (plan?.options ?? []).flatMap((o) => {
+    const image = o.image_url ? null : photoOf(o);
+    return image ? [{ id: o.id, url: o.url, image }] : [];
+  });
+  const news = JSON.stringify(found);
+  useEffect(() => {
+    if (news === '[]') return;
+    changeAccommodation(journeySyncId, { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date }, (p) => withPictures(p, JSON.parse(news)))
+      .then(onChanged)
+      .catch((error) => console.error('Failed to keep the pictures:', error));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [news]);
+
+  const street = useStreets([plan?.booking?.address, ...(plan?.options ?? []).map((o) => exactAddress(null, o))], leg);
+  const pointOf = (o: AccommodationOption): RoutePoint | null =>
+    o.latitude !== null && o.longitude !== null ? { latitude: o.latitude, longitude: o.longitude } : street(exactAddress(null, o));
+
+  const change = async (what: (p: AccommodationPlan) => AccommodationPlan, toast?: string) => {
+    try {
+      await changeAccommodation(journeySyncId, stop, what);
+      await onChanged();
+      if (toast) showToast(toast);
+    } catch (err) {
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
+    }
+  };
+
+  const stay = defaultStay(stop);
+  const dates = !plan || staysMatchStop(plan, stop) ? null : (
+    <Text style={styles.note}>
+      {t('stays.stopRuns', { range: formatDayRange(leg.start_date, leg.end_date), nights: nightsText(stay.check_in, stay.check_out, t) })}
+      {!readOnly && <Text style={styles.noteLink} onPress={() => change((p) => updatePlan(p, stay), t('stays.datesUpdated'))}>{` ${t('stays.matchDates')}`}</Text>}
+    </Text>
+  );
+
+  const seen = Object.keys(hunt?.places ?? {}).length;
+  if (!plan || (!isBooked(plan) && !plan.options.length)) {
+    const notNeeded = plan?.needed === false;
+    return (
+      <View style={styles.emptyWrap}>
+        {!notNeeded && dates && <View style={styles.emptyNote}>{dates}</View>}
+        <EmptyState
+          icons={[{ name: 'key', color: '#A6B4C2' }, { name: 'bed', color: '#4DC1FF' }, { name: 'search', color: '#A6B4C2' }]}
+          title={notNeeded ? t('stays.noneNeededTitle') : t('stays.emptyTitle', { city: leg.city })}
+          subtitle={
+            notNeeded
+              ? t('stays.noneNeededSub')
+              : readOnly
+                ? t('activities.friendNothing', { owner: owner ?? t('activities.yourFriend') })
+                : seen ? t('stays.emptySeen', { count: seen }) : t('stays.emptySub')
+          }
+          primary={
+            readOnly
+              ? undefined
+              : notNeeded
+                ? { label: t('stays.lookAnyway'), icon: 'search', onPress: () => change((p) => updatePlan(p, { needed: true })) }
+                : { label: t(seen ? 'stays.searchAgain' : 'stays.search'), icon: 'search', onPress: () => go('stay-search') }
+          }
+          secondary={readOnly || notNeeded ? undefined : { label: t('stays.addManually'), icon: 'add-circle-outline', onPress: () => go('stay-option-edit') }}
+        />
+      </View>
+    );
+  }
+
+  const booked = isBooked(plan);
+  const place = primaryOption(plan);
+  const places = orderPlaces(plan.options.filter((o) => !booked || o.id !== place?.id), plan.selected_option_id);
+  const open = (o: AccommodationOption) => {
+    const point = pointOf(o);
+    go('stay-option', { optionId: o.id, ...(point && { lat: String(point.latitude), lng: String(point.longitude) }) });
+  };
+
+  const notes = plan.notes ? (
+    <View style={styles.list}>
+      <SectionHead title={t('plans.notes')} />
+      <DetailCard><Text selectable style={styles.notesText}>{plan.notes}</Text></DetailCard>
+    </View>
+  ) : null;
+
+  if (booked) {
+    const others = places.map((o) => <LinkCard key={o.id} icon="bed-outline" image={photoOf(o)} title={o.name} sub={placeLine(o, t) || o.address || undefined} onPress={() => open(o)} />);
+    const address = exactAddress(plan.booking, place);
+    return <Bed leg={leg} plan={plan} place={place} photo={place && photoOf(place)} address={address} point={street(address) ?? (place && pointOf(place))} width={width} others={others} dates={dates} notes={notes} readOnly={readOnly} go={go} change={change} />;
+  }
+
+  const pins = places.flatMap((o) => {
+    const point = pointOf(o);
+    return point ? [{ place: o, point }] : [];
+  });
+  return (
+    <>
+      <StaysMap
+        pins={pins}
+        city={leg.latitude !== null && leg.longitude !== null ? { latitude: leg.latitude, longitude: leg.longitude } : null}
+        countryCode={leg.country_code}
+        name={leg.city}
+        line={`${formatDayRange(leg.start_date, leg.end_date)} · ${nightsText(stay.check_in, stay.check_out, t)}`}
+        width={width}
+        onPress={open}
+      />
+      {dates}
+      <View style={styles.posters}>
+        <SectionHead title={t('stays.saved', { count: places.length })} />
+        {places.map((o) => (
+          <StayPoster
+            key={o.id}
+            place={o}
+            photo={photoOf(o)}
+            city={leg.city}
+            point={pointOf(o)}
+            width={width}
+            lead={
+              plan.booking?.option_id === o.id
+                ? <StatusChip label={t('stays.cancelled')} muted />
+                : plan.selected_option_id === o.id ? <StatusChip label={t('stays.favourite')} icon="star" /> : undefined
+            }
+            onPress={() => open(o)}
+          />
+        ))}
+      </View>
+      {notes}
+    </>
+  );
+}
+
+// ─── Booked ──────────────────────────────────────────────────────────────────
+
+/** Answers kept for the session: the geocoder is rate-limited and an address does not move. */
+const streets = new Map<string, RoutePoint | null>();
+
+/** Looks up the points of addresses; null while one is not known. The middle of the city means the street was not found. */
+function useStreets(addresses: (string | null | undefined)[], leg: JourneyLeg): (address: string | null) => RoutePoint | null {
+  const { city, country, country_code: code } = leg;
+  const keyOf = (address: string) => `${address}|${city}`;
+  const [, redraw] = useState(0);
+  const missing = JSON.stringify(addresses.filter((a) => a && !streets.has(keyOf(a))));
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      // One after the other: the geocoder turns a burst away.
+      for (const address of JSON.parse(missing) as string[]) {
+        try {
+          const point = await askGeocoder(`${address}, ${city}, ${country}`);
+          streets.set(`${address}|${city}`, point && !(await isJustTheCity(point, city, country, code)) ? point : null);
+        } catch {
+          // No connection: not remembered, the next look asks again.
+        }
+        if (cancelled) return;
+      }
+      if (missing !== '[]') redraw((n) => n + 1);
+    })();
+    return () => { cancelled = true; };
+  }, [missing, city, country, code]);
+  return (address) => (address ? streets.get(keyOf(address)) ?? null : null);
+}
+
+/** Too long for a column on the right. */
+const long = (text: string) => text.length > 32 || text.includes('\n');
+
+/** The bed of a stop: who to ring for and how to get in first, everything else after it. */
+function Bed({ plan, place, photo, address, point, width, leg, others, dates, notes, readOnly, go, change }: {
+  leg: JourneyLeg;
+  plan: AccommodationPlan;
+  place: AccommodationOption | null;
+  /** Undefined while it is being looked for. */
+  photo: string | null | undefined;
+  /** One can stand in front of it; the point may be no more than the district. */
+  address: string | null;
+  point: RoutePoint | null;
+  width: number;
+  others: React.ReactNode[];
+  dates: React.ReactNode;
+  notes: React.ReactNode;
+  readOnly: boolean;
+  go: Go;
+  change: (what: (p: AccommodationPlan) => AccommodationPlan, toast?: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [othersOpen, setOthersOpen] = useState(false);
+  const b = plan.booking;
+  const where = address ?? place?.address ?? null;
+  const edit = () => go('stay-option-edit', { booked: '1', ...(place && { optionId: place.id }) });
+  const arriving = !readOnly && (!b?.check_in_info || !address) && toYmd(new Date()) <= plan.check_out;
+
+  const rows = ([
+    ['log-in-outline', t('plans.checkIn'), b?.check_in_info, true],
+    ['log-out-outline', t('plans.checkOut'), b?.check_out_info],
+    ['receipt-outline', t('stays.bookingNumber'), b?.booking_reference],
+    ['call-outline', t('plans.contact'), b?.provider_contact],
+    ['calendar-outline', t('plans.dates'), `${formatDayRange(plan.check_in, plan.check_out)} · ${nightsText(plan.check_in, plan.check_out, t)}`],
+    // An agent may file a place for other nights than the plan's.
+    ['calendar-outline', t('stays.placeDates'), place && (place.check_in !== plan.check_in || place.check_out !== plan.check_out) ? `${formatDayRange(place.check_in, place.check_out)} · ${nightsText(place.check_in, place.check_out, t)}` : null],
+    ['cash-outline', t('plans.paid'), b ? formatMoney(b.price, b.currency) : null],
+    ['lock-closed-outline', t('stays.deposit'), b ? formatMoney(b.deposit, b.deposit_currency) : null],
+    ['refresh-outline', t('stays.cancellation'), place?.cancellation_policy],
+    ['create-outline', t('plans.notes'), [b?.notes, place?.notes].filter(Boolean).join('\n\n'), true],
+    ['star-outline', t('plans.howWasIt'), [b?.review_rating == null ? null : `★ ${amountText(b.review_rating)}`, b?.review_text].filter(Boolean).join(' · ')],
+  ] as [keyof typeof Ionicons.glyphMap, string, string | null | undefined, boolean?][]).filter((r) => !!r[2]);
+
+  // An agent files the listing's link here now and then: that is no reservation.
+  const reservation = b?.booking_url && !listingIdOf(b.booking_url) && b.booking_url !== place?.url ? b.booking_url : null;
+  const listing = place?.url ?? b?.booking_url ?? null;
+
+  const takeBack = () => {
+    const run = () => {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      change(unbook);
+    };
+    if (!hasDetails(b)) return run();
+    Alert.alert(t('stays.unbookTitle'), t('stays.unbookBody'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      { text: t('common.remove'), style: 'destructive', onPress: run },
+    ]);
+  };
+
+  return (
+    <>
+      {photo !== null || point ? (
+        <PosterCard
+          countries={[leg.country_code]}
+          lead={<StatusChip label={t('stays.booked')} icon="checkmark" />}
+          title={place?.name ?? t('stays.bookedPlace')}
+          titleLines={2}
+          meta={where ?? leg.city}
+          width={width}
+          height={HERO}
+        >
+          <StayPicture photo={photo} point={point} />
+        </PosterCard>
+      ) : (
+        <View style={styles.header}>
+          <Text style={styles.title}>{place?.name ?? t('stays.bookedPlace')}</Text>
+          <Text style={styles.subtitle}>{where ?? leg.city}</Text>
+        </View>
+      )}
+
+      <View style={styles.list}>
+        {arriving && <SlotCard icon="key-outline" title={t('stays.arrive')} sub={t('stays.arriveSub')} onPress={edit} />}
+        <DetailCard>
+          {rows.map(([icon, label, value, paragraph], i) => (
+            <Fragment key={label}>
+              {i > 0 && <DetailSeparator />}
+              {paragraph || long(value!) ? <DetailNotes icon={icon} label={label} text={value!} /> : <DetailRow icon={icon} label={label} value={value!} />}
+            </Fragment>
+          ))}
+        </DetailCard>
+        {address && <LinkCard icon="navigate-outline" title={t('stays.directions')} sub={address} onPress={() => Linking.openURL(mapsUrl(address))} />}
+        {reservation ? (
+          <LinkCard icon="receipt-outline" title={t('stays.openReservation')} sub={bare(reservation)} onPress={() => Linking.openURL(reservation)} />
+        ) : listing ? (
+          <LinkCard icon="open-outline" title={place?.platform ? t('stays.openOn', { platform: place.platform }) : t('stays.openLink')} sub={bare(listing)} onPress={() => Linking.openURL(listing)} />
+        ) : null}
+      </View>
+
+      {dates}
+
+      {/* Without a photo the map is the picture on top already. */}
+      {point && photo && (
+        <View style={styles.map}>
+          <PlaceMap latitude={point.latitude} longitude={point.longitude} delta={address ? undefined : DISTRICT} lift={0} style={StyleSheet.absoluteFill} />
+        </View>
+      )}
+
+      {others.length > 0 && (
+        <View style={styles.list}>
+          <SectionHead
+            title={t('stays.alsoSaved', { count: others.length })}
+            right={(
+              <SectionControl
+                label={t(othersOpen ? 'stays.hide' : 'stays.show')}
+                onPress={() => {
+                  Haptics.selectionAsync();
+                  LayoutAnimation.configureNext(LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity));
+                  setOthersOpen((v) => !v);
+                }}
+              />
+            )}
+          />
+          {othersOpen && others}
+        </View>
+      )}
+      {notes}
+
+      {!readOnly && (
+        <View style={styles.actions}>
+          <TouchableOpacity onPress={edit} activeOpacity={0.5}>
+            <Text style={styles.actionText}>{t('common.edit')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={takeBack} activeOpacity={0.5}>
+            <Text style={styles.deleteText}>{t('stays.unbook')}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </>
+  );
+}
+
+const bare = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\?.*$/, '');
+
+/** The span of the map while only the district is known. */
+const DISTRICT = 0.03;
+/** Same as the map over the saved places. */
+const HERO = 240;
+
 const styles = StyleSheet.create({
-  content: { paddingBottom: 120 },
-  mapContainer: {
-    height: 240,
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginHorizontal: 16,
-    marginTop: 16,
-    borderCurve: 'continuous',
-    backgroundColor: Colors.surfaceSecondary,
-  },
-  mapOverlay: {
-    position: 'absolute',
-    // Top, not bottom: Apple's logo on the map must stay visible.
-    top: 12,
-    left: 16,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    overflow: 'hidden',
-  },
-  mapOverlayFallback: { backgroundColor: 'rgba(255,255,255,0.9)' },
-  header: { alignItems: 'center', paddingTop: 20, paddingBottom: 4, paddingHorizontal: 24, gap: 2 },
+  // Same page measures as the things to do.
+  content: { padding: MARGIN, paddingBottom: 100, gap: 20 },
+  contentEmpty: { flexGrow: 1, paddingBottom: 0 },
+  emptyWrap: { flexGrow: 1, marginHorizontal: -MARGIN },
+  emptyNote: { marginHorizontal: MARGIN },
+  list: { gap: 10 },
+  // Booked, and neither a photo nor a point: the name alone, as on its sheet.
+  header: { alignItems: 'center', paddingTop: 8, paddingHorizontal: 8, gap: 4 },
   title: { ...Typography.displayMedium, fontSize: FontSize.title1, fontWeight: '700', textAlign: 'center' },
-  subtitle: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, marginTop: 2, textAlign: 'center' },
-  statsRow: { marginHorizontal: 16, marginTop: 20 },
-  section: { marginHorizontal: 16, marginTop: 16, gap: 10 },
-  note: { ...Typography.bodySmall, color: Colors.textSecondary, marginHorizontal: 20, marginTop: 10, lineHeight: 18 },
+  subtitle: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, textAlign: 'center' },
+  // As far apart as the trips in the album.
+  posters: { gap: 12 },
+  map: { height: HERO, borderRadius: 20, borderCurve: 'continuous', overflow: 'hidden', backgroundColor: Colors.surfaceSecondary },
+  note: { ...Typography.bodySmall, color: Colors.textSecondary, marginHorizontal: 4, lineHeight: 18 },
   noteLink: { fontWeight: '600', color: Colors.text },
   notesText: { ...Typography.bodySmall, fontSize: FontSize.subheadline, lineHeight: 20 },
-  lines: { gap: 4 },
-  lineHead: { ...Typography.titleSmall, fontWeight: '600' },
-  line: { ...Typography.bodySmall, fontSize: FontSize.subheadline, color: Colors.textSecondary, lineHeight: 20 },
-  textAction: { alignSelf: 'center', paddingVertical: 10 },
-  textActionLabel: { ...Typography.bodyMedium, fontWeight: '600' },
+  actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, paddingVertical: 14 },
+  actionText: { ...Typography.bodyMedium, fontWeight: '600' },
+  deleteText: { ...Typography.bodyMedium, color: Colors.error },
 });

@@ -2,19 +2,21 @@ import { useState } from 'react';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { FormScrollView } from '../../../components/FormScrollView';
-import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink, parseRating, ratingText } from '../../../components/accommodationForm';
-import { MissingRoute } from '../../../components/MissingRoute';
-import { Card, SectionLabel, visaFormStyles } from '../../../components/visaForm';
-import { useAccommodation } from '../../../hooks/useAccommodations';
-import { addAccommodationOption, startAccommodation, updateAccommodationOption, type LocalAccommodation } from '../../../lib/accommodations';
-import { addOption, createPlan, type AccommodationOption } from '../../../lib/accommodationModel';
-import { currencyForCountry } from '../../../lib/currencies';
-import { showToast } from '../../../lib/toast';
-import { track } from '../../../lib/analytics';
-import { useTranslation } from '../../../contexts/LanguageContext';
-import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
+import { MissingRoute } from '../../../components/MissingRoute';
+import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
+import { Card, SectionLabel, SwitchRow, visaFormStyles } from '../../../components/visaForm';
+import { useTranslation } from '../../../contexts/LanguageContext';
+import { useAccommodation } from '../../../hooks/useAccommodations';
+import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
+import { nightsBetween, type AccommodationOption, type AccommodationPlan } from '../../../lib/accommodationModel';
+import { changeAccommodation, newPlaceId } from '../../../lib/accommodations';
+import { track } from '../../../lib/analytics';
+import { currencyForCountry } from '../../../lib/currencies';
 import { errorText } from '../../../lib/i18n/errorText';
+import { askToReplace } from '../../../components/stayText';
+import { editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, totalPrice, touched, type BookingFields, type Money, type PlaceFields } from '../../../lib/stayPlan';
+import { showToast } from '../../../lib/toast';
 
 type Params = {
   stopSyncId: string;
@@ -22,120 +24,196 @@ type Params = {
   start: string;
   end: string;
   countryCode: string;
-  city: string;
-  /** An existing option: the same form, filled in. */
+  /** A place on the list: the same form, filled in. */
   optionId?: string;
+  /** '1' for the booking of that place, or one that has none on the list. */
+  booked?: string;
 };
 
 /**
- * A place found, as a form like the others: what and where, what it costs,
- * how it is rated, notes. Saved with the checkmark; the plan is created on
- * the first save if there is none.
+ * The one form about a place to stay: a new one, a saved one, the booked one.
+ * It asks for what a person has at hand and sends only what was touched, so
+ * whatever else an agent filed (fees, deposit, contact) stays as it is.
  */
-export default function StayOptionEditSheet() {
+export default function PlaceFormSheet() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
-  const complete = !!params.stopSyncId && !!params.journeySyncId && !!params.start && !!params.end;
   const { plan, loaded } = useAccommodation(params.stopSyncId);
-  const existing = params.optionId ? plan?.options.find((o) => o.id === params.optionId) ?? null : null;
+  const place = params.optionId ? plan?.options.find((o) => o.id === params.optionId) ?? null : null;
+  const title = params.booked === '1' ? t('plans.editBooking') : params.optionId ? t('plans.editPlace') : t('stays.add');
 
-  if (!complete) return <MissingRoute title={t('plans.place')} message={t('plans.stayGone')} />;
-  if (!loaded) return <Stack.Screen options={{ title: params.optionId ? t('plans.editPlace') : t('plans.addPlace') }} />;
-  if (params.optionId && !existing) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
-  return <Form key={existing?.id ?? 'new'} plan={plan} existing={existing} params={params} />;
+  if (!params.stopSyncId || !params.journeySyncId || !params.start || !params.end) return <MissingRoute title={t('plans.place')} message={t('plans.stayGone')} />;
+  if (!loaded) return <Stack.Screen options={{ title }} />;
+  if ((params.optionId && !place) || (params.booked === '1' && !plan)) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
+  // Not keyed by the plan's version: a sync arriving while typing emptied the form.
+  return params.booked === '1'
+    ? <BookingForm key="booking" title={title} plan={plan!} place={place} params={params} />
+    : <PlaceForm key={place?.id ?? 'new'} title={title} plan={plan} place={place} params={params} />;
 }
 
-function Form({ plan, existing, params }: { plan: LocalAccommodation | null; existing: AccommodationOption | null; params: Params }) {
+const text = (value: string) => value.trim() || null;
+const money = (amount: string, currency: string): Money => {
+  const n = parseAmount(amount, currency);
+  return { amount: n, currency: n === null ? null : currency || null };
+};
+
+/** What both forms do when the checkmark is tapped. */
+function useSave(params: Params) {
   const { t } = useTranslation();
-  const suggested = existing?.currency ?? plan?.requirements.currency ?? currencyForCountry(params.countryCode) ?? 'EUR';
-
-  const [name, setName] = useState(existing?.name ?? '');
-  const [platform, setPlatform] = useState(existing?.platform ?? '');
-  const [url, setUrl] = useState(existing?.url ?? '');
-  const [address, setAddress] = useState(existing?.address ?? '');
-  const [perNight, setPerNight] = useState(amountText(existing?.price_per_night ?? null));
-  const [total, setTotal] = useState(amountText(existing?.total_price ?? null));
-  const [currency, setCurrency] = useState(existing?.currency ?? '');
-  const [rating, setRating] = useState(existing ? ratingText(existing.rating, existing.rating_scale) : '');
-  const [score, setScore] = useState(amountText(existing?.score ?? null));
-  const [notes, setNotes] = useState(existing?.notes ?? '');
-  const [risks, setRisks] = useState(existing?.risks ?? '');
   const [saving, setSaving] = useState(false);
-  const close = useDiscardGuard(useChanged([name, platform, url, address, perNight, total, (perNight || total) && currency, rating, score, notes, risks]), { saving });
-
-  const save = async () => {
+  const save = async (change: (plan: AccommodationPlan) => AccommodationPlan, done: () => void) => {
     if (saving) return;
-    if (!name.trim()) {
-      showToast(t('plans.giveNameError'), 'error');
-      return;
-    }
     setSaving(true);
     try {
-      const input = {
-        name,
-        platform: platform.trim() || null,
-        url: parseLink(url),
-        address: address.trim() || null,
-        price_per_night: parseAmount(perNight, currency.trim()),
-        total_price: parseAmount(total, currency.trim()),
-        currency: currency.trim() || null,
-        ...parseRating(rating, existing?.rating_scale ?? 5),
-        score: parseAmount(score),
-        notes: notes.trim() || null,
-        risks: risks.trim() || null,
-        last_checked_at: new Date().toISOString(),
-      };
-      if (!plan) {
-        const stop = { start_date: params.start, end_date: params.end };
-        // Refused here, before there is a plan: a place that could not be saved left the stop on "searching".
-        addOption(createPlan(params.journeySyncId, { id: params.stopSyncId, ...stop }), input, 'new');
-        await startAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, ...stop });
-      }
-      if (existing) {
-        await updateAccommodationOption(params.stopSyncId, existing.id, input);
-      } else {
-        await addAccommodationOption(params.stopSyncId, input);
-        track({ name: 'accommodation_option_added' });
-      }
+      await changeAccommodation(params.journeySyncId, { sync_id: params.stopSyncId, start_date: params.start, end_date: params.end }, change);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      close();
-      showToast(existing ? t('plans.saved') : t('plans.placeAdded'));
-    } catch (err: any) {
+      done();
+    } catch (err) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
   };
+  return { saving, save };
+}
+
+function PlaceForm({ title, plan, place, params }: { title: string; plan: AccommodationPlan | null; place: AccommodationOption | null; params: Params }) {
+  const { t } = useTranslation();
+  const { saving, save } = useSave(params);
+  const known = place && totalPrice(place, nightsBetween(place.check_in, place.check_out));
+  const suggested = place?.currency ?? plan?.requirements.currency ?? currencyForCountry(params.countryCode) ?? 'EUR';
+
+  const [name, setName] = useState(place?.name ?? '');
+  const [url, setUrl] = useState(place?.url ?? '');
+  const [address, setAddress] = useState(place?.address ?? '');
+  const [total, setTotal] = useState(amountText(known?.amount ?? null));
+  const [currency, setCurrency] = useState(place?.currency ?? '');
+  const [notes, setNotes] = useState(place?.notes ?? '');
+  const [booked, setBooked] = useState(false);
+  const [checkIn, setCheckIn] = useState('');
+  const [reference, setReference] = useState('');
+
+  const fields: PlaceFields = { name: text(name), url: parseLink(url), address: text(address), total: money(total, currency), notes: text(notes) };
+  const [opened] = useState(fields);
+  const close = useDiscardGuard(useChanged([name, url, address, total, total && currency, notes, booked, booked && checkIn, booked && reference]), { saving });
+
+  const file = () => {
+    const now = new Date().toISOString();
+    const id = newPlaceId();
+    save(
+      (p) => (place ? editPlace(p, place.id, touched(opened, fields), now) : fileNewPlace(p, id, fields, booked ? { check_in_info: text(checkIn), booking_reference: text(reference) } : null, now)),
+      () => {
+        if (!place) track({ name: 'accommodation_option_added' });
+        close();
+        showToast(place ? t('plans.saved') : booked ? t('stays.booked') : t('plans.placeAdded'));
+      },
+    );
+  };
+  // A cancelled booking, or one that came in meanwhile, may hold a deposit or a contact still needed.
+  const submit = () => (booked && hasDetails(plan?.booking ?? null) ? askToReplace(t, file) : file());
 
   return (
     <>
-      <Stack.Screen
-        options={{
-          title: existing ? t('plans.editPlace') : t('plans.addPlace'),
-          headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={saving || !name.trim()} />,
-        }}
-      />
+      <Stack.Screen options={{ title, headerRight: () => <HeaderAction onPress={submit} label={t('common.save')} disabled={saving || !name.trim()} /> }} />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
-        <SectionLabel>{t('plans.place')}</SectionLabel>
         <Card>
-          <TextRow label={t('plans.name')} value={name} onCommit={setName} live autoCapitalize="words" />
-          <TextRow label={t('plans.whereListed')} value={platform} onCommit={setPlatform} live autoCapitalize="words" />
+          <TextRow label={t('stays.namePlaceholder')} value={name} onCommit={setName} live autoCapitalize="words" />
           <TextRow label={t('plans.link')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" />
-          <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live last />
+          <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live autoCapitalize="words" />
+          <MoneyRow label={t('stays.totalPrice')} amount={total} currency={currency} suggested={suggested} onCommit={(a, c) => { setTotal(a); setCurrency(c); }} live last />
         </Card>
 
-        {/* What a person compares by. Fees, reviews and cancellation stay what an agent filed. */}
-        <SectionLabel>{t('plans.priceRating')}</SectionLabel>
+        {!place && (
+          <Card>
+            <SwitchRow title={t('stays.alreadyBooked')} value={booked} onChange={(v) => { Haptics.selectionAsync(); setBooked(v); }} last />
+          </Card>
+        )}
+        {booked && (
+          <>
+            <SectionLabel>{t('plans.atTheDoor')}</SectionLabel>
+            <Card>
+              <TextArea value={checkIn} onCommit={setCheckIn} live placeholder={t('stays.checkInPlaceholder')} />
+              <TextRow label={t('stays.bookingNumber')} value={reference} onCommit={setReference} live autoCapitalize="characters" last />
+            </Card>
+          </>
+        )}
+
+        <SectionLabel>{t('plans.notes')}</SectionLabel>
         <Card>
-          <MoneyRow label={t('plans.perNight')} amount={perNight} currency={currency} suggested={suggested} onCommit={(a, c) => { setPerNight(a); setCurrency(c); }} live />
-          <MoneyRow label={t('plans.total')} amount={total} currency={currency} suggested={suggested} onCommit={(a, c) => { setTotal(a); setCurrency(c); }} live />
-          <TextRow label={t('plans.rating')} value={rating} onCommit={setRating} live keyboardType="numbers-and-punctuation" />
-          <TextRow label={t('plans.yourScore')} value={score} onCommit={setScore} live keyboardType="decimal-pad" last />
+          <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} last />
+        </Card>
+      </FormScrollView>
+    </>
+  );
+}
+
+function BookingForm({ title, plan, place, params }: { title: string; plan: AccommodationPlan; place: AccommodationOption | null; params: Params }) {
+  const { t } = useTranslation();
+  const { saving, save } = useSave(params);
+  const b = plan.booking;
+  const suggested = b?.currency ?? place?.currency ?? plan.requirements.currency ?? currencyForCountry(params.countryCode) ?? 'EUR';
+  // The notes one sees are the ones one edits: the place's own, while the booking has none.
+  // Settled when the form opens, or notes arriving by sync would count as typed.
+  const [onPlace] = useState(!!place?.notes && !b?.notes);
+
+  const [name, setName] = useState(place?.name ?? '');
+  const [address, setAddress] = useState(exactAddress(b, place) ?? '');
+  const [checkIn, setCheckIn] = useState(b?.check_in_info ?? '');
+  const [checkOut, setCheckOut] = useState(b?.check_out_info ?? '');
+  const [reference, setReference] = useState(b?.booking_reference ?? '');
+  const [contact, setContact] = useState(b?.provider_contact ?? '');
+  const [paid, setPaid] = useState(amountText(b?.price ?? null));
+  const [currency, setCurrency] = useState(b?.price == null ? '' : b.currency ?? '');
+  const [url, setUrl] = useState(b?.booking_url ?? '');
+  const [notes, setNotes] = useState((onPlace ? place?.notes : b?.notes) ?? '');
+
+  const booking: BookingFields = {
+    booking_reference: text(reference),
+    booking_url: parseLink(url),
+    address: text(address),
+    check_in_info: text(checkIn),
+    check_out_info: text(checkOut),
+    provider_contact: text(contact),
+    paid: money(paid, currency),
+    notes: onPlace ? null : text(notes),
+  };
+  const own = { name: text(name), notes: onPlace ? text(notes) : null };
+  const [opened] = useState({ booking, own });
+  const close = useDiscardGuard(useChanged([name, address, checkIn, checkOut, reference, contact, paid, paid && currency, url, notes]), { saving });
+
+  const submit = () => save(
+    (p) => {
+      const next = editBooking(p, touched(opened.booking, booking));
+      return place ? editPlace(next, place.id, touched(opened.own, own), new Date().toISOString()) : next;
+    },
+    () => {
+      close();
+      showToast(t('plans.saved'));
+    },
+  );
+
+  return (
+    <>
+      <Stack.Screen options={{ title, headerRight: () => <HeaderAction onPress={submit} label={t('common.save')} disabled={saving || (!!place && !name.trim())} /> }} />
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
+        <SectionLabel>{t('plans.atTheDoor')}</SectionLabel>
+        <Card>
+          <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live autoCapitalize="words" />
+          <TextArea value={checkIn} onCommit={setCheckIn} live placeholder={t('stays.checkInPlaceholder')} />
+          {b?.check_out_info ? <TextArea value={checkOut} onCommit={setCheckOut} live placeholder={t('plans.checkOut')} /> : null}
+          {b?.provider_contact ? <TextRow label={t('plans.contact')} value={contact} onCommit={setContact} live /> : null}
+          <TextRow label={t('stays.bookingNumber')} value={reference} onCommit={setReference} live autoCapitalize="characters" last />
+        </Card>
+
+        <SectionLabel>{t('plans.place')}</SectionLabel>
+        <Card>
+          {place ? <TextRow label={t('plans.name')} value={name} onCommit={setName} live autoCapitalize="words" /> : null}
+          {b?.booking_url ? <TextRow label={t('plans.link')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" /> : null}
+          <MoneyRow label={t('plans.paid')} amount={paid} currency={currency} suggested={suggested} onCommit={(a, c) => { setPaid(a); setCurrency(c); }} live last />
         </Card>
 
         <SectionLabel>{t('plans.notes')}</SectionLabel>
         <Card>
-          <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} />
-          <TextArea value={risks} onCommit={setRisks} live placeholder={t('plans.risks')} last />
+          <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} last />
         </Card>
       </FormScrollView>
     </>
