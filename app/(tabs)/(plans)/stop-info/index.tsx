@@ -189,7 +189,6 @@ export default function StopInfoScreen() {
 
   return (
     <SheetPage
-      kind={t('stopInfo.stop')}
       hero={hasCoords && <SheetMap latitude={latitude} longitude={longitude} />}
       plate={<Flag code={countryCode} size={28} />}
       title={city}

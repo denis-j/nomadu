@@ -53,7 +53,7 @@ export default function SavedPlaceSheet() {
   const { plan, loaded } = useAccommodation(params.stopSyncId);
 
   if (!params.stopSyncId || !params.journeySyncId || !params.optionId) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
-  if (!loaded) return <Stack.Screen options={{ title: t('plans.place') }} />;
+  if (!loaded) return <Stack.Screen options={{ title: '' }} />;
   const o = plan?.options.find((x) => x.id === params.optionId) ?? null;
   if (!plan || !o) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
 
@@ -106,12 +106,10 @@ export default function SavedPlaceSheet() {
   return (
     <>
       <SheetPage
-        kind={t('plans.place')}
         // As on a thing to do: the listing's picture, or where it is on the map.
         hero={(o.image_url || point) && <StayPicture photo={o.image_url} point={point} />}
         tall={!!o.image_url}
         title={o.name}
-        titleLines={2}
         sub={[o.platform, o.address].filter(Boolean).join(' · ')}
         onEdit={readOnly ? undefined : edit}
         onDelete={readOnly ? undefined : remove}

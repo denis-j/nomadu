@@ -789,17 +789,7 @@ export default function TimelineScreen() {
 
   const openEditSheet = useCallback((trip: Trip) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    router.push({
-      pathname: './create/country',
-      params: {
-        id: String(trip.id),
-        country: trip.country,
-        city: trip.city,
-        start: trip.start_date,
-        ...(trip.end_date && { end: trip.end_date }),
-        noEnd: trip.end_date ? '0' : '1',
-      },
-    });
+    router.push({ pathname: '/trip/[id]/edit', params: { id: String(trip.id) } });
   }, [router]);
 
   const handleDelete = useCallback(async (id: number) => {

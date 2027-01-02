@@ -1,19 +1,20 @@
 import { Alert, StyleSheet, Text, View } from 'react-native';
-import { Stack, router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { getMergedTripContaining, markTripGroupDeleted, parseDate, Trip } from '../../lib/database';
-import { MissingRoute } from '../../components/MissingRoute';
-import { useTranslation } from '../../contexts/LanguageContext';
-import { reportError } from '../../lib/monitoring';
-import { showToast } from '../../lib/toast';
-import { Flag } from '../../components/Flag';
-import { SectionLabel } from '../../components/visaForm';
-import { DetailCard, DetailRow, DetailSeparator } from '../../components/SheetRows';
-import { SheetMap, SheetPage } from '../../components/SheetPage';
-import { StatRow, StatTile } from '../../components/StatTile';
-import { Colors } from '../../constants/colors';
-import { Typography } from '../../constants/typography';
-import { appLocale } from '../../lib/i18n/locale';
+import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useState } from 'react';
+import * as Haptics from 'expo-haptics';
+import { getMergedTripContaining, markTripGroupDeleted, parseDate, Trip } from '../../../lib/database';
+import { MissingRoute } from '../../../components/MissingRoute';
+import { useTranslation } from '../../../contexts/LanguageContext';
+import { reportError } from '../../../lib/monitoring';
+import { showToast } from '../../../lib/toast';
+import { Flag } from '../../../components/Flag';
+import { SectionLabel } from '../../../components/visaForm';
+import { DetailCard, DetailRow, DetailSeparator } from '../../../components/SheetRows';
+import { SheetMap, SheetPage } from '../../../components/SheetPage';
+import { StatRow, StatTile } from '../../../components/StatTile';
+import { Colors } from '../../../constants/colors';
+import { Typography } from '../../../constants/typography';
+import { appLocale } from '../../../lib/i18n/locale';
 
 export default function TripDetailScreen() {
   const { t, countryName } = useTranslation();
@@ -22,7 +23,8 @@ export default function TripDetailScreen() {
   // link with a made-up id), which used to leave "Loading..." up for good.
   const [trip, setTrip] = useState<Trip | null | undefined>(undefined);
 
-  useEffect(() => {
+  // On focus: the form is the next page of this sheet and leads back here.
+  useFocusEffect(useCallback(() => {
     const rowId = Number(id);
     if (!id || !Number.isFinite(rowId)) {
       setTrip(null);
@@ -30,7 +32,7 @@ export default function TripDetailScreen() {
     }
     // The whole stay the timeline showed, not just its first row.
     getMergedTripContaining(rowId).then(setTrip).catch(() => setTrip(null));
-  }, [id]);
+  }, [id]));
 
   if (trip === null) {
     return <MissingRoute title={t('tripEntry.trip')} message={t('tripEntry.gone')} />;
@@ -39,7 +41,7 @@ export default function TripDetailScreen() {
   if (!trip) {
     return (
       <View style={styles.loading}>
-        <Stack.Screen options={{ title: t('tripEntry.trip') }} />
+        <Stack.Screen options={{ title: '' }} />
         <Text style={styles.loadingText}>{t('common.loading')}</Text>
       </View>
     );
@@ -88,7 +90,6 @@ export default function TripDetailScreen() {
   return (
     <>
       <SheetPage
-        kind={t('tripEntry.trip')}
         hero={trip.latitude && trip.longitude ? <SheetMap latitude={trip.latitude} longitude={trip.longitude} /> : null}
         plate={<Flag code={trip.country_code} size={28} />}
         title={trip.city}
@@ -99,6 +100,10 @@ export default function TripDetailScreen() {
             <Text style={styles.activeText}>{t('tripEntry.currentlyHere')}</Text>
           </View>
         )}
+        onEdit={() => {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+          router.push({ pathname: '/trip/[id]/edit', params: { id: String(trip.id) } });
+        }}
         onDelete={remove}
         deleteLabel={t('tripEntry.deleteEntry')}
       >
@@ -115,14 +120,6 @@ export default function TripDetailScreen() {
           <DetailRow icon="log-in-outline" label={t('tripEntry.arrival')} value={formatDateLong(trip.start_date)} />
           <DetailSeparator />
           <DetailRow icon="log-out-outline" label={t('tripEntry.departure')} value={trip.end_date ? formatDateLong(trip.end_date) : t('tripEntry.ongoing')} />
-          <DetailSeparator />
-          <DetailRow icon="time-outline" label={t('tripEntry.totalDays')} value={trip.days === 1 ? t('tripEntry.daysOne', { count: trip.days }) : t('tripEntry.daysMany', { count: trip.days })} />
-          {trip.latitude && trip.longitude && (
-            <>
-              <DetailSeparator />
-              <DetailRow icon="navigate-outline" label={t('tripEntry.coordinates')} value={`${trip.latitude.toFixed(4)}, ${trip.longitude.toFixed(4)}`} />
-            </>
-          )}
         </DetailCard>
       </SheetPage>
     </>
@@ -147,7 +144,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 5,
     borderRadius: 12,
-    marginTop: 10,
     gap: 6,
   },
   activeDot: {

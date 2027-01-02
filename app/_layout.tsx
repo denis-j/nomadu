@@ -137,8 +137,9 @@ function RootNavigator() {
       <Stack.Screen
         name="trip/[id]"
         options={{
-          headerShown: true,
-          presentation: sheetWithHeader,
+          // Its own stack holds the stay and the form that corrects it.
+          headerShown: false,
+          presentation: 'formSheet',
           sheetGrabberVisible: true,
           contentStyle: { backgroundColor: sheetBackground },
         }}

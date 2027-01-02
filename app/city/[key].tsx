@@ -57,7 +57,7 @@ export default function CityDetailScreen() {
   if (loading) {
     return (
       <View style={styles.loading}>
-        <Stack.Screen options={{ title: t('cityScreen.city') }} />
+        <Stack.Screen options={{ title: '' }} />
         <Text style={styles.loadingText}>{t('common.loading')}</Text>
       </View>
     );
@@ -82,7 +82,6 @@ export default function CityDetailScreen() {
   return (
     <>
       <SheetPage
-        kind={t('cityScreen.city')}
         hero={coordTrip?.latitude && coordTrip?.longitude ? <SheetMap latitude={coordTrip.latitude} longitude={coordTrip.longitude} /> : null}
         plate={<Flag code={countryCode} size={28} />}
         title={city}

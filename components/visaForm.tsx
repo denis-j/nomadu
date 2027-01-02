@@ -245,6 +245,32 @@ export function PickRow({ label, value, leading, options, selected, onPick, last
   );
 }
 
+/** A row whose answer is chosen on a page of its own, because the list is long: a country, a city. */
+export function PageRow({ label, value, leading, onPress, last }: {
+  label: string;
+  /** What is chosen; without one the row asks for it. */
+  value?: string | null;
+  leading?: ReactNode;
+  onPress: () => void;
+  last?: boolean;
+}) {
+  const { t } = useTranslation();
+  const shown = value ?? t('visaForm.choose');
+  return (
+    <>
+      <Pressable style={s.inputRowSplit} onPress={onPress} accessibilityRole="button" accessibilityLabel={`${label}, ${shown}`}>
+        <Text style={s.inputRowLabel}>{label}</Text>
+        <View style={s.disclosureRight}>
+          {value ? leading : null}
+          <Text style={[value ? s.disclosureValue : s.disclosurePlaceholder, s.pickValue]} numberOfLines={1}>{shown}</Text>
+          <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
+        </View>
+      </Pressable>
+      {!last && <FormSeparator />}
+    </>
+  );
+}
+
 export function SectionLabel({ children }: { children: string }) {
   return <Text style={s.sectionTitle}>{children}</Text>;
 }
@@ -270,21 +296,12 @@ export function IdentityFields({
   return (
     <>
       <FormCard>
-        <Pressable style={s.inputRowSplit} onPress={onPickCountry}>
-          <Text style={s.inputRowLabel}>{t('visaForm.country')}</Text>
-          <View style={s.disclosureRight}>
-            {country ? (
-              <>
-                <Flag code={country.code} size={18} />
-                <Text style={s.disclosureValue}>{countryName(country.name)}</Text>
-              </>
-            ) : (
-              <Text style={s.disclosurePlaceholder}>{t('visaForm.choose')}</Text>
-            )}
-            <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
-          </View>
-        </Pressable>
-        <FormSeparator />
+        <PageRow
+          label={t('visaForm.country')}
+          value={country && countryName(country.name)}
+          leading={country && <Flag code={country.code} size={18} />}
+          onPress={onPickCountry}
+        />
         <FormField
           ref={labelRef}
           placeholder={t('visaForm.visaTypePlaceholder')}

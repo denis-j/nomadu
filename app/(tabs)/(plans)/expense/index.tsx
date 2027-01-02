@@ -27,7 +27,7 @@ import { errorText } from '../../../../lib/i18n/errorText';
 type Params = { id: string; journeyId: string; readOnly?: string };
 
 /**
- * One expense, built like the stop's sheet: the name centred on top, three
+ * One expense, built like the stop's sheet: the name in the bar, three
  * tiles, the way to the receipt, a card of facts, who pays what, and the
  * plain words at the end. The receipt is no picture on top: it is text, and
  * cropped to a banner nobody can read it. Alone on the trip there are no
@@ -52,7 +52,7 @@ export default function ExpenseSheet() {
   const receipt = useMemo(() => (e?.receipt_document_id ? documents.find((d) => d.sync_id === e.receipt_document_id) ?? null : null), [documents, e?.receipt_document_id]);
 
   // Not before the trip is read, or the stop's row says "No stop" until then.
-  if (e === undefined || journey === undefined || !loaded) return <Stack.Screen options={{ title: t('expenses.expense') }} />;
+  if (e === undefined || journey === undefined || !loaded) return <Stack.Screen options={{ title: '' }} />;
   if (e === null || journey === null) return <MissingRoute title={t('expenses.expense')} message={t('expenses.expenseGone')} />;
 
   const picture = receiptImageUri(receipt);
@@ -108,9 +108,7 @@ export default function ExpenseSheet() {
   return (
     <>
       <SheetPage
-        kind={t('expenses.expense')}
         title={e.title}
-        titleLines={3}
         sub={`${alone ? '' : `${e.paid_by === meId ? t('expenses.youPaid') : t('expenses.paidByName', { name: payer })} · `}${formatDay(e.date)}`}
         onEdit={readOnly ? undefined : edit}
         onDelete={readOnly ? undefined : remove}

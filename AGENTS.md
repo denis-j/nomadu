@@ -92,9 +92,9 @@ variant, and do not restyle one locally.
   of a sheet, and no hand-built checkmark. `CloudyButton` stays for pages, empty states,
   sign-in and onboarding.
 - **What shows one thing has its pencil at the top right, and deleting is the last line.** A sheet
-  (stop, stay, place, activity, expense, city) is `SheetPage` (`components/SheetPage.tsx`): `kind` is the
-  title in the native header, the pencil beside it is `HeaderAction edit`, the picture or map lies below
-  with the page's margins. The form is the next page of the same sheet: a folder with `_layout.tsx`
+  (stop, stay, place, activity, expense, city) is `SheetPage` (`components/SheetPage.tsx`): its name is the
+  title in the native header with a grey line under it, never the kind of thing ("Stop"), the pencil beside
+  it is `HeaderAction edit`, the picture or map lies below with the page's margins. The form is the next page of the same sheet: a folder with `_layout.tsx`
   (`SheetStack`), `index.tsx` and `edit.tsx`, and saving leads back. No second sheet on top, no "Edit"
   at the bottom. A full page puts the same pencil into `headerRight`.
 - **A form that belongs to a place opens with `FormHead`** (`components/FormHead.tsx`): flag, name, grey
@@ -105,7 +105,7 @@ variant, and do not restyle one locally.
   on its own in a page, and no theme of its own.
 - **Choosing one of a few is a `PickRow`** (`components/visaForm.tsx`), a stop a `StopRow`: the row says what
   is chosen and a tap opens the system's menu. `ChoiceRow`s below each other are only for options that need
-  a sentence or where several can be on. A kind with an icon is a `PillRow`, or `GlassPill`s that wrap.
+  a sentence or where several can be on. A long list (country, city) is a `PageRow` that opens its page. A kind with an icon is a `PillRow`, or `GlassPill`s that wrap.
   `MenuMark` (two chevrons) means a menu, one chevron down means it unfolds here, one to the right a new page.
 - **Cards in sheets are white**, never glass: glass takes its colour from around it and is grey in a low
   sheet, green over a map. `FormCard glass` is only for a card over a picture (sign-in, onboarding). Lines
