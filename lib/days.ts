@@ -110,7 +110,8 @@ export function formatDayRange(start: Date | string, end: Date | string): string
   if (toYmd(s) === toYmd(e)) return formatMonthDay(s);
   if (s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth()) {
     if (activeLanguage() === 'de') {
-      return `${s.getDate()}.–${e.getDate()}. ${s.toLocaleDateString(appLocale(), { month: 'short' })}`;
+      // The month as in every other date ("Feb.", "März"): on its own it came out without its full stop.
+      return `${s.getDate()}.–${formatMonthDay(e)}`;
     }
     return `${formatMonthDay(s)} – ${e.getDate()}`;
   }

@@ -41,6 +41,7 @@ import { tombstoneExpensesForJourney, handleExpenseRoute } from './expenses';
 import { ApiError, send, type Caller } from './api';
 import { TRANSPORTS, docsHtml, openapi } from './openapi';
 import { todayAt, userToday } from './userToday';
+import { stampAfter } from './stamp';
 
 const REGION = 'us-central1';
 const TOKENS = 'agent_tokens';
@@ -570,7 +571,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const snap = await ref.get();
       if (!snap.exists || snap.get('deleted') === true) throw new ApiError(404, 'not-found', 'No such stay.');
       const today = userToday((await loadProfile(uid)).timezone);
-      await ref.update({ ...buildStay(req.body ?? {}, snap.data()!, today), updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      await ref.update({ ...buildStay(req.body ?? {}, snap.data()!, today), updated_at: stampAfter(snap.get('updated_at')), synced_at: FieldValue.serverTimestamp() });
       send(res, 200, publicTrip(id, (await ref.get()).data()!, today));
       return;
     }
@@ -579,7 +580,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const ref = col.doc(id);
       const snap = await ref.get();
       if (!snap.exists) throw new ApiError(404, 'not-found', 'No such stay.');
-      await ref.update({ deleted: true, updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      await ref.update({ deleted: true, updated_at: stampAfter(snap.get('updated_at')), synced_at: FieldValue.serverTimestamp() });
       send(res, 200, { ok: true });
       return;
     }
@@ -646,7 +647,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const snap = await ref.get();
       if (!snap.exists || snap.get('deleted') === true) throw new ApiError(404, 'not-found', 'No such journey.');
       const body = req.body ?? {};
-      const patch: Record<string, unknown> = { updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() };
+      const patch: Record<string, unknown> = { updated_at: stampAfter(snap.get('updated_at')), synced_at: FieldValue.serverTimestamp() };
       if (typeof body.title === 'string' && body.title.trim()) patch.title = body.title.trim().slice(0, 80);
       const before = (snap.get('legs') ?? []) as any[];
       if (body.stops !== undefined) patch.legs = buildLegs(body.stops, await todayForStops(uid, body.stops), before);
@@ -665,7 +666,7 @@ async function route(caller: Caller, req: Request, res: Response): Promise<void>
       const ref = col.doc(id);
       const snap = await ref.get();
       if (!snap.exists) throw new ApiError(404, 'not-found', 'No such journey.');
-      await ref.update({ deleted: true, updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      await ref.update({ deleted: true, updated_at: stampAfter(snap.get('updated_at')), synced_at: FieldValue.serverTimestamp() });
       await tombstonePlansForJourney(uid, id);
       await tombstoneActivitiesForJourney(uid, id);
       await tombstoneExpensesForJourney(uid, id);

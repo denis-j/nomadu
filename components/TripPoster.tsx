@@ -27,11 +27,14 @@ export function useTripPosterWidth(inRow = false): number {
 export function TripPoster({
   journey,
   width,
+  onPress,
   onLongPress,
 }: {
   journey: Journey;
   width: number;
-  onLongPress: (journey: Journey) => void;
+  /** Instead of opening the trip right here. */
+  onPress?: () => void;
+  onLongPress?: (journey: Journey) => void;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -48,9 +51,10 @@ export function TripPoster({
       height={POSTER_HEIGHT}
       onPress={() => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        router.push({ pathname: '/(tabs)/(plans)/[id]', params: { id: String(journey.id) } });
+        if (onPress) onPress();
+        else router.push({ pathname: '/(tabs)/(plans)/[id]', params: { id: String(journey.id) } });
       }}
-      onLongPress={() => onLongPress(journey)}
+      onLongPress={onLongPress && (() => onLongPress(journey))}
     >
       <TripRouteMap route={journeyRoute(journey)} width={width} height={POSTER_HEIGHT} insets={INSETS} />
       {/* A map is brighter than a photo. Only the corner with the text: across

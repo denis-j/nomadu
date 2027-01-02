@@ -12,8 +12,8 @@ import { Typography } from '../constants/typography';
 import { useChipReveal } from '../hooks/useChipMorph';
 import { useJourneyDocuments } from '../hooks/useJourneyDocuments';
 import { showActionSheet } from '../lib/actionSheet';
-import { deleteJourneyTraveller, getJourneyWithLegs, renameJourneyTraveller, type Journey, type JourneyTraveller } from '../lib/database';
-import { getMemberEditors, inviteUrl, removeMember, setMemberCanEdit, warmUpInvite } from '../lib/sharing';
+import { getJourneyWithLegs, renameJourneyTraveller, type Journey, type JourneyTraveller } from '../lib/database';
+import { getMemberEditors, inviteUrl, removeFromTrip, setMemberCanEdit, warmUpInvite } from '../lib/sharing';
 import { inviteFriends, leaveTrip, stopSharing } from '../lib/shareActions';
 import { showToast } from '../lib/toast';
 import { travellerName } from '../lib/i18n/translate';
@@ -129,13 +129,7 @@ export function TravellersContent({
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
             showToast(t('comp.removedToast', { name: travellerName(p.label) }));
             try {
-              if (isMember && journey?.sync_id) {
-                await removeMember(journey.sync_id, trav.uid!);
-                // Off the list here too, without waiting for the mirror's snapshot.
-                await deleteJourneyTraveller(trav.id);
-              } else {
-                await deleteJourneyTraveller(trav.id);
-              }
+              await removeFromTrip(journey?.sync_id, trav, uid);
             } catch (err: any) {
               showToast(errorText(err, t('comp.couldNotRemoveNamed', { name: travellerName(p.label) })), 'error');
             }

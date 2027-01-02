@@ -146,7 +146,7 @@ export function bookingInput(fields: Partial<BookingFields>): Record<string, unk
  * value leaves nothing behind. The address typed for a booking is the door,
  * also where the site itself tells only the district.
  */
-export function fileNewPlace(plan: AccommodationPlan, id: string, place: PlaceFields, booking: Pick<BookingFields, 'booking_reference' | 'check_in_info'> | null, now: string): AccommodationPlan {
+export function fileNewPlace(plan: AccommodationPlan, id: string, place: PlaceFields, booking: Pick<BookingFields, 'booking_reference' | 'check_in_info' | 'check_out_info'> | null, now: string): AccommodationPlan {
   const next = addPlace(plan, placeInput(place, now), id);
   if (!booking) return next;
   return saveBooking(bookOption(next, id), { ...booking, address: place.address, ...(place.total.amount === null ? {} : { price: place.total.amount, currency: place.total.currency }) });
@@ -219,6 +219,10 @@ interface Stop {
 }
 type Plans = ReadonlyMap<string, AccommodationPlan>;
 
+const planOf = (stop: Stop, plans: Plans) => (stop.sync_id ? plans.get(stop.sync_id) ?? null : null);
+/** One is needed there, and there is none. */
+const lacksBed = (plan: AccommodationPlan | null) => !plan || (plan.needed && !isBooked(plan));
+
 /** The stop one most likely wants: where one is today, else the next that has no bed, else the next. */
 export function openingStop<T extends Stop>(stops: T[], plans: Plans, today: string): T | null {
   const list = stops.filter((s) => s.sync_id);
@@ -226,11 +230,50 @@ export function openingStop<T extends Stop>(stops: T[], plans: Plans, today: str
   const here = list.filter((s) => s.start_date <= today && today <= s.end_date).at(-1);
   if (here) return here;
   const ahead = list.filter((s) => s.start_date > today);
-  const open = ahead.find((s) => {
-    const plan = plans.get(s.sync_id!);
-    return !plan || (plan.needed && !isBooked(plan));
+  return ahead.find((s) => lacksBed(planOf(s, plans))) ?? ahead[0] ?? list.at(-1) ?? null;
+}
+
+/**
+ * Where a new place most likely goes, seen from the whole trip: the first stop
+ * not over yet that has no bed. Once all have one, where one would open the
+ * page, but never a stop that needs none as long as there is another.
+ */
+export function stopToFill<T extends Stop>(stops: T[], plans: Plans, today: string): T | null {
+  const missing = stops.find((s) => s.sync_id && s.end_date >= today && lacksBed(planOf(s, plans)));
+  if (missing) return missing;
+  const withBed = stops.filter((s) => {
+    const plan = planOf(s, plans);
+    return !plan || plan.needed || isBooked(plan);
   });
-  return open ?? ahead[0] ?? list.at(-1) ?? null;
+  return openingStop(withBed.length ? withBed : stops, plans, today);
+}
+
+/** A stop under "All": its bed, else what is saved for it, else a bed still to be found. */
+export interface StopStay<T, P = AccommodationPlan> {
+  stop: T;
+  plan: P | null;
+  kind: 'booked' | 'saved' | 'open';
+}
+
+/**
+ * The stops of a trip with what there is for each, in the trip's order. One
+ * that needs no bed is left out, and so is one that is over and went without.
+ */
+export function tripStays<T extends Stop, P extends AccommodationPlan>(stops: T[], plans: ReadonlyMap<string, P>, today: string): StopStay<T, P>[] {
+  return stops.flatMap((stop): StopStay<T, P>[] => {
+    if (!stop.sync_id) return [];
+    const plan = plans.get(stop.sync_id) ?? null;
+    if (plan && isBooked(plan)) return [{ stop, plan, kind: 'booked' }];
+    if (plan?.options.length) return [{ stop, plan, kind: 'saved' }];
+    return lacksBed(plan) && stop.end_date >= today ? [{ stop, plan, kind: 'open' }] : [];
+  });
+}
+
+/** What "All" shows of a stop: the booked place alone, as long as it is on the list, else everything saved. */
+export function shownPlaces(plan: AccommodationPlan): AccommodationOption[] {
+  if (!isBooked(plan)) return orderPlaces(plan.options, plan.selected_option_id);
+  const place = primaryOption(plan);
+  return place ? [place] : [];
 }
 
 /** How many of the stops that need a bed have one. What is over without one is no longer missing. */

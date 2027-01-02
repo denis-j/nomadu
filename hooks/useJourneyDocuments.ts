@@ -5,6 +5,7 @@ import {
   getJourneyDocuments,
   getJourneyTravellers,
   getJourneyWithLegs,
+  type Journey,
   JourneyDocument,
   JourneyTraveller,
 } from '../lib/database';
@@ -29,6 +30,8 @@ export function useJourneyDocuments(journeyId: number, { ensureSelf = false } = 
     known?.journey?.shared_owner_uid
       ? { shared_owner_uid: known.journey.shared_owner_uid, shared_owner_name: known.journey.shared_owner_name }
       : null);
+  /** The trip itself, and whether it is shared from here. */
+  const [trip, setTrip] = useState<Pick<Journey, 'sync_id' | 'share_code'> | null>(() => known?.journey ?? null);
   const [loaded, setLoaded] = useState(() => known?.travellers !== undefined);
 
   const refresh = useCallback(async () => {
@@ -41,6 +44,7 @@ export function useJourneyDocuments(journeyId: number, { ensureSelf = false } = 
       rememberJourneyDocuments(journeyId, t, d);
       setTravellers(t);
       setDocuments(d);
+      setTrip(j);
       setOwner(j && j.shared_owner_uid ? { shared_owner_uid: j.shared_owner_uid, shared_owner_name: j.shared_owner_name } : null);
     } catch (error) {
       console.error('Failed to load journey documents:', error);
@@ -61,5 +65,5 @@ export function useJourneyDocuments(journeyId: number, { ensureSelf = false } = 
   // A friend's document arriving while the wallet is open.
   useEffect(() => onDocumentsChanged(refresh), [refresh]);
 
-  return { travellers, documents, owner, uid: user?.uid ?? null, loaded, refresh };
+  return { travellers, documents, owner, trip, uid: user?.uid ?? null, loaded, refresh };
 }

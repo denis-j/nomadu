@@ -3,7 +3,7 @@
  *
  * Two formats are in circulation and both are UTC:
  *
- *   datetime('now')   "2026-09-07 10:00:00"        every local write
+ *   datetime('now')   "2026-09-07 10:00:00"        local writes of the timeline
  *   toISOString()     "2026-09-07T10:00:00.000Z"   anything that came from Firestore
  *
  * That mix broke the comparison twice over. Compared as text, the space at
@@ -28,4 +28,14 @@ export function parseSyncStamp(value: string): Date {
 export function localIsNewer(local: string | null, cloud: string): boolean {
   if (!local) return false;
   return parseSyncStamp(local).getTime() >= parseSyncStamp(cloud).getTime();
+}
+
+/**
+ * The stamp of an edit made now: later than the version it was made on, even
+ * when this phone's clock runs behind the one that wrote it. With the plain
+ * time such an edit counted as the older one and was never sent.
+ */
+export function editStamp(previous: string | null | undefined): string {
+  const before = previous ? parseSyncStamp(previous).getTime() : NaN;
+  return new Date(Number.isNaN(before) ? Date.now() : Math.max(Date.now(), before + 1)).toISOString();
 }

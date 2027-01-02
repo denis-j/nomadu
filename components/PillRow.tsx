@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Pressable, Text, View, type LayoutChangeEvent } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -15,6 +15,8 @@ export interface PillOption {
   /** Drawn where the icon would be, for a pill that leads with a face. */
   leading?: ReactNode;
   active?: boolean;
+  /** For VoiceOver, where an icon on the pill says more than its label. */
+  accessibilityLabel?: string;
   onPress: () => void;
   /** Secondary actions on the pill (rename, remove). Fires on active pills too. */
   onLongPress?: () => void;
@@ -25,22 +27,41 @@ export interface PillOption {
  * screens, travellers in the document wallet). On iOS 26+ each pill is a
  * Liquid Glass capsule, tinted when active; older devices get flat surface
  * pills. Tapping an already active pill is a no-op, so callers can treat
- * onPress as "became active". A pill that is active from the start and lies
- * beyond the edge is scrolled to once.
+ * onPress as "became active".
+ *
+ * The row runs to both edges of the screen, past the padding of the page or
+ * sheet around it (`bleed`, 16 everywhere so far), so a pill leaves at the
+ * edge and is not cut in the middle of the page. The active pill is always
+ * in sight: at once when the row opens, gliding when it changes, whether by
+ * a tap or from outside (a kind guessed from the title).
  */
-export function PillRow({ options, tabular = false }: { options: PillOption[]; tabular?: boolean }) {
+export function PillRow({ options, tabular = false, bleed = 16 }: { options: PillOption[]; tabular?: boolean; bleed?: number }) {
   const scroll = useRef<ScrollView>(null);
   const width = useRef(0);
-  const first = useRef<{ x: number; width: number } | null>(null);
-  const shown = useRef(false);
-  // The row and its pill are measured in either order.
+  const offset = useRef(0);
+  const pills = useRef(new Map<string, { x: number; width: number }>());
+  // What the row stands at: undefined until it has been laid out, null while no pill is active.
+  const shown = useRef<string | null | undefined>(undefined);
+  const activeKey = options.find((o) => o.active)?.key ?? null;
+  const inset = bleed + 4;
+  // The row and its pills are measured in any order.
   const reveal = () => {
-    if (shown.current || !width.current || !first.current) return;
-    shown.current = true;
-    if (first.current.x + first.current.width > width.current) scroll.current?.scrollTo({ x: first.current.x - 24, animated: false });
+    if (!width.current || shown.current === activeKey) return;
+    const pill = activeKey === null ? undefined : pills.current.get(activeKey);
+    if (activeKey !== null && !pill) return;
+    const animated = shown.current !== undefined;
+    shown.current = activeKey;
+    if (!pill) return;
+    // Some of the neighbour stays visible, so the row still says it goes on.
+    const room = inset + 24;
+    const left = pill.x + inset;
+    if (left - room < offset.current) scroll.current?.scrollTo({ x: Math.max(0, left - room), animated });
+    else if (left + pill.width + room > offset.current + width.current) scroll.current?.scrollTo({ x: left + pill.width + room - width.current, animated });
   };
-  const measured = (e: LayoutChangeEvent) => {
-    first.current ??= e.nativeEvent.layout;
+  useEffect(reveal);
+  const measured = (key: string) => (e: LayoutChangeEvent) => {
+    const { x, width: w } = e.nativeEvent.layout;
+    pills.current.set(key, { x, width: w });
     reveal();
   };
 
@@ -49,6 +70,12 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
     Haptics.selectionAsync();
     opt.onPress();
   };
+
+  const spoken = (opt: PillOption) => ({
+    accessibilityRole: 'button' as const,
+    accessibilityState: { selected: !!opt.active },
+    accessibilityLabel: opt.accessibilityLabel,
+  });
 
   const content = (opt: PillOption) => (
     <>
@@ -69,19 +96,30 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
   );
 
   return (
-    <ScrollView ref={scroll} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row} onLayout={(e) => { width.current = e.nativeEvent.layout.width; reveal(); }}>
+    <ScrollView
+      ref={scroll}
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      // A row of pills often stands over a field that is being typed in.
+      keyboardShouldPersistTaps="handled"
+      style={{ marginHorizontal: -bleed }}
+      contentContainerStyle={[styles.row, { paddingHorizontal: inset }]}
+      onLayout={(e) => { width.current = e.nativeEvent.layout.width; reveal(); }}
+      onScroll={(e) => { offset.current = e.nativeEvent.contentOffset.x; }}
+      scrollEventThrottle={32}
+    >
       {hasGlass ? (
         <View style={styles.glassContainer}>
           {options.map((opt) => (
             <GlassView
               key={opt.key}
-              onLayout={opt.active ? measured : undefined}
+              onLayout={measured(opt.key)}
               glassEffectStyle="regular"
               tintColor={opt.active ? Colors.text : undefined}
               isInteractive
               style={styles.pillGlass}
             >
-              <Pressable onPress={() => press(opt)} onLongPress={opt.onLongPress} style={[styles.pillInner, !!opt.leading && styles.pillWithFace]}>
+              <Pressable {...spoken(opt)} onPress={() => press(opt)} onLongPress={opt.onLongPress} style={[styles.pillInner, !!opt.leading && styles.pillWithFace]}>
                 {content(opt)}
               </Pressable>
             </GlassView>
@@ -92,7 +130,8 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
           {options.map((opt) => (
             <Pressable
               key={opt.key}
-              onLayout={opt.active ? measured : undefined}
+              {...spoken(opt)}
+              onLayout={measured(opt.key)}
               onPress={() => press(opt)}
               onLongPress={opt.onLongPress}
               style={({ pressed }) => [
@@ -113,7 +152,6 @@ export function PillRow({ options, tabular = false }: { options: PillOption[]; t
 
 const styles = StyleSheet.create({
   row: {
-    paddingHorizontal: 4,
     paddingVertical: 2,
   },
   glassContainer: {

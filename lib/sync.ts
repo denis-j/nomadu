@@ -9,13 +9,14 @@ import {
   getDocsFromServer,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
-  updateDoc,
   where,
   writeBatch,
   type CollectionReference,
   type DocumentData,
+  type DocumentReference,
   type Query,
   type QueryDocumentSnapshot,
   type QuerySnapshot,
@@ -23,6 +24,7 @@ import {
 } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { db, functions } from './firebase';
+import { ownerNameOf } from './members';
 import {
   markAllTripsDeleted,
   applyMyAvatar,
@@ -34,13 +36,17 @@ import {
   updateJourneyShareCodeBySyncId,
   clearJourneyShareCodeBySyncId,
   getAllJourneysForSync,
+  getJourneyForSync,
+  isSameVersion,
+  journeySent,
   getAllTripsForSync,
   getFollowedJourneySyncIds,
   setSyncId,
+  sharedJourneySent,
   syncJourneyMembers,
-  clearSharedDirty,
   upsertJourneyFromCloud,
   upsertTripFromCloud,
+  type CloudJourney,
   type JourneyForSync,
   type JourneySyncLeg,
   type JourneySyncTraveller,
@@ -54,11 +60,14 @@ import {
   type EntriesAllowed,
 } from './userVisas';
 import {
-  clearPlanDirty,
+  accommodationSent,
+  sharedPlanSent,
+  getAccommodationForSync,
   getAllAccommodationsForSync,
   getDirtyFollowedPlans,
   replaceFollowedPlans,
   upsertAccommodationFromCloud,
+  type CloudAccommodation,
 } from './accommodations';
 import {
   ACCOMMODATION_STATUSES,
@@ -88,7 +97,7 @@ import { hasUnsentDocuments, pullDocumentsFromCloud, pushDocumentsToCloud, watch
 import { forgetStashedDocuments, restoreStashedDocuments } from './documentStash';
 import { forgetFollowedJourneyWithDocuments, removeDocumentFile } from './documents';
 import { localIsNewer, parseSyncStamp } from './syncTime';
-import { cloudChanged } from './syncTrigger';
+import { cloudChanged, localChanged } from './syncTrigger';
 import { clearBadgeProgress } from './badges';
 import { reportError } from './monitoring';
 import { pullProfileFromCloud, pushProfileToCloud } from './onboarding';
@@ -561,62 +570,72 @@ export async function pushJourneysToCloud(uid: string): Promise<void> {
   const allJourneys = await getAllJourneysForSync();
   if (allJourneys.length === 0) return;
 
-  const journeys_ = journeysCollection(uid);
-  const scope = await pushScope('journeys', journeys_, allJourneys, (j) => j.sync_id, (j) => j.updated_at);
-  const journeys = scope.rows;
-  const cloud = scope.cloud;
-
-  let batch = writeBatch(db);
-  let ops = 0;
-  const commit = async () => {
-    if (ops === 0) return;
-    await batch.commit();
-    batch = writeBatch(db);
-    ops = 0;
-  };
-
-  const mirrors: { syncId: string; data: DocumentData }[] = [];
-  for (const journey of journeys) {
+  // An unsent edit goes out whatever its stamp says: it may be older than
+  // the last push, when that could not reach it.
+  const scope = await pushScope('journeys', journeysCollection(uid), allJourneys, (j) => j.sync_id, (j) => j.updated_at, (j) => j.shared_dirty && !j.shared_owner_uid);
+  for (const journey of scope.rows) {
     // A friend's trip is theirs: followed here, never pushed as ours.
     if (journey.shared_owner_uid) continue;
-    const localUpdatedAt = journey.updated_at ? parseSyncStamp(journey.updated_at) : new Date();
-    const cloudData = cloud.get(journey.sync_id);
-    if (cloudData) {
-      const cloudUpdatedAt = cloudData.updated_at instanceof Timestamp ? cloudData.updated_at.toDate() : new Date(0);
-      if (cloudUpdatedAt >= localUpdatedAt) continue;
-    }
-    // No merge: a stop removed locally must disappear from the array too.
-    const data = {
-      title: journey.title,
-      legs: journey.legs,
-      travellers: journey.travellers,
-      updated_at: Timestamp.fromDate(localUpdatedAt),
-      deleted: journey.deleted,
-    };
-    batch.set(doc(journeys_, journey.sync_id), { ...data, local_id: journey.id, synced_at: serverTimestamp() });
-    ops++;
-    if (journey.share_code) mirrors.push({ syncId: journey.sync_id, data: { ...data, owner_uid: uid } });
-    if (ops >= BATCH_LIMIT) await commit();
+    const cloudData = scope.cloud.get(journey.sync_id);
+    // Nothing of it changed here, and the cloud has it already.
+    if (!journey.shared_dirty && cloudData && stampMs(cloudData.updated_at) >= parseSyncStamp(journey.updated_at).getTime()) continue;
+    await pushOver({
+      ref: doc(journeysCollection(uid), journey.sync_id),
+      read: () => getJourneyForSync(journey.sync_id),
+      isUpToDate: (mine, cloud) => mine.deleted || (mine.shared_dirty && mine.shared_base?.updated_at ? isSameVersion(mine.shared_base, journeyFromDoc(journey.sync_id, cloud)) : null),
+      // No merge: a stop removed locally must disappear from the array too.
+      toCloud: (mine) => ({ title: mine.title, legs: mine.legs, travellers: mine.travellers, deleted: mine.deleted, local_id: mine.id }),
+      take: (cloud) => upsertJourneyFromCloud(journeyFromDoc(journey.sync_id, cloud)),
+      sent: (mine, at) => journeySent(mine, { ...mine, updated_at: at }),
+    });
   }
-  await commit();
   await scope.done();
+}
 
-  // The mirror the friends follow. Written one by one, outside the batch:
-  // a mirror whose sharing was stopped meanwhile is refused by the rules,
-  // and that must not take the journey itself down with it.
-  for (const { syncId, data } of mirrors) {
-    try {
-      await setDoc(doc(sharedJourneysCollection(), syncId), data, { merge: true });
-    } catch (err) {
-      await clearJourneyShareCodeBySyncId(syncId);
-      // A deleted trip: the server took the mirror away before this write came.
-      if (data.deleted && (err as { code?: unknown } | null)?.code === 'permission-denied') continue;
-      reportError(err, 'sync:journey-mirror');
-    }
+const stampMs = (value: unknown): number => (value instanceof Timestamp ? value.toMillis() : 0);
+
+/**
+ * One own record that others write too (a friend through the server, the
+ * agent, another phone of this account), sent without taking away what they
+ * wrote: in a transaction, and only onto the version that the edit here
+ * started from. If the cloud holds another one, that is merged into the
+ * record here first (`take`), and the result is sent.
+ */
+async function pushOver<Row extends { updated_at: string }>(record: {
+  ref: DocumentReference;
+  read: () => Promise<Row | null>;
+  /** Does the edit stand on what the cloud holds? Null when that is not known: then the newer stamp wins. */
+  isUpToDate: (mine: Row, cloud: DocumentData) => boolean | null;
+  toCloud: (mine: Row) => DocumentData;
+  take: (cloud: DocumentData) => Promise<void>;
+  sent: (mine: Row, at: string) => Promise<void>;
+}): Promise<void> {
+  // Somebody may write between the merge and the next try, hardly three times in a row.
+  for (let round = 0; round < 4; round++) {
+    const mine = await record.read();
+    if (!mine) return;
+    const local = parseSyncStamp(mine.updated_at).getTime();
+    let at = local;
+    const newer = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(record.ref);
+      const cloud = snap.data();
+      at = local;
+      if (cloud) {
+        const theirs = stampMs(cloud.updated_at);
+        const upToDate = record.isUpToDate(mine, cloud) ?? local > theirs;
+        if (!upToDate) return cloud;
+        // Later than what it replaces, or the other phones take it for the older one.
+        at = Math.max(local, theirs + 1);
+      }
+      tx.set(record.ref, { ...record.toCloud(mine), updated_at: Timestamp.fromMillis(at), synced_at: serverTimestamp() });
+      return null;
+    });
+    if (!newer) return record.sent(mine, new Date(at).toISOString());
+    await record.take(newer);
   }
 }
 
-function journeyFromDoc(id: string, data: DocumentData) {
+function journeyFromDoc(id: string, data: DocumentData): CloudJourney {
   const updatedAt = data.updated_at instanceof Timestamp
     ? data.updated_at.toDate().toISOString()
     : new Date().toISOString();
@@ -645,15 +664,16 @@ export async function pullJourneysFromCloud(uid: string): Promise<void> {
 // coming and the friends see their own name in the wallet.
 
 function sharedOwnerOf(data: DocumentData) {
-  return { uid: String(data.owner_uid ?? ''), name: String(data.owner_name ?? 'A friend') };
+  return { uid: String(data.owner_uid ?? ''), name: ownerNameOf(data.owner_name) };
 }
 
-function membersOf(data: DocumentData): { uid: string; name: string; avatar: string | null }[] {
-  const members = (data.members ?? {}) as Record<string, { name?: unknown; avatar?: unknown }>;
+function membersOf(data: DocumentData): { uid: string; name: string; avatar: string | null; row: string | null }[] {
+  const members = (data.members ?? {}) as Record<string, { name?: unknown; avatar?: unknown; traveller_id?: unknown }>;
   return Object.entries(members).map(([uid, m]) => ({
     uid,
     name: typeof m?.name === 'string' && m.name.trim() ? m.name.trim() : 'Friend',
     avatar: typeof m?.avatar === 'string' && m.avatar ? m.avatar : null,
+    row: typeof m?.traveller_id === 'string' ? m.traveller_id : null,
   }));
 }
 
@@ -739,7 +759,17 @@ async function unsentEdits(journey: JourneyForSync) {
  * Every entry stands on its own, and so does every trip: one that is
  * refused or fails neither stops the others nor costs them their edits.
  */
-export async function pushSharedEdits(uid: string): Promise<void> {
+export function pushSharedEdits(uid: string): Promise<void> {
+  // One after the other: a push that starts before the last one has its
+  // answer would send its edits from the version before.
+  const run = sharedEdits.then(() => pushSharedEditsNow(uid));
+  sharedEdits = run.catch(() => {});
+  return run;
+}
+
+let sharedEdits: Promise<void> = Promise.resolve();
+
+async function pushSharedEditsNow(uid: string): Promise<void> {
   const followed = (await getAllJourneysForSync()).filter((j) => j.shared_owner_uid && !j.deleted);
   let failed: unknown = null;
   for (const journey of followed) {
@@ -780,7 +810,7 @@ async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullabl
   const send = async (name: string, data: Record<string, unknown>) =>
     (await httpsCallable<unknown, { ok: boolean; stale: boolean }>(functions, name)({ journeyId, ...data })).data;
 
-  type Entry = { version: string; trip?: boolean; stop: string | null; run: () => Promise<{ stale: boolean }>; sent: () => Promise<void>; reread?: boolean };
+  type Entry = { version: string; trip?: boolean; stop: string | null; run: () => Promise<{ stale: boolean }>; sent: (taken: boolean) => Promise<void>; reread?: boolean };
   const entries: Entry[] = [];
   if (journey.shared_dirty) {
     entries.push({
@@ -793,24 +823,27 @@ async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullabl
         ...(journey.shared_base && { base: journey.shared_base }),
         updatedAt: parseSyncStamp(journey.updated_at).toISOString(),
       }),
-      sent: () => clearSharedDirty(journeyId, journey.updated_at),
+      sent: (taken) => sharedJourneySent(journey, taken),
       // After a merge the mirror holds more than this phone sent.
       reread: true,
     });
   }
   for (const plan of edits.plans) {
-    const { local_id: _l, followed: _f, ...rest } = plan as typeof plan & { followed?: boolean };
+    const { local_id: _l, followed: _f, dirty: _d, base, ...rest } = plan;
     entries.push({
       version: `${plan.id}@${plan.updated_at}`,
       stop: plan.stop_id,
-      run: () => send('updateSharedAccommodation', { plan: { ...rest, updated_at: parseSyncStamp(plan.updated_at).toISOString() } }),
-      sent: () => clearPlanDirty(plan.id, plan.updated_at),
+      // With the version it was edited from, like the stops: the owner's
+      // places at the same stop stay next to ours.
+      run: () => send('updateSharedAccommodation', { plan: { ...rest, updated_at: parseSyncStamp(plan.updated_at).toISOString() }, ...(base && { base }) }),
+      sent: (taken) => sharedPlanSent(plan, taken),
+      reread: true,
     });
   }
   // One at a time, each its own last-write-wins: two friends adding ideas
   // to the same stop never meet.
   for (const activity of edits.activities) {
-    const { local_id: _l, followed: _f, ...rest } = activity as typeof activity & { followed?: boolean };
+    const { local_id: _l, followed: _f, dirty: _d, ...rest } = activity;
     const entry = { ...rest, updated_at: parseSyncStamp(activity.updated_at).toISOString() };
     entries.push({
       version: `${activity.id}@${activity.updated_at}`,
@@ -821,7 +854,7 @@ async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullabl
     });
   }
   for (const expense of edits.expenses) {
-    const { local_id: _l, followed: _f, ...rest } = expense as typeof expense & { followed?: boolean };
+    const { local_id: _l, followed: _f, dirty: _d, ...rest } = expense;
     // A deleted one goes without its people: servers from before
     // `expensePeople` refuse to delete what was split with someone who left.
     const entry = { ...rest, ...(expense.deleted && { paid_by: null, shares: [] }), updated_at: parseSyncStamp(expense.updated_at).toISOString() };
@@ -845,7 +878,7 @@ async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullabl
     if (entry.stop && waiting.has(entry.stop)) continue;
     try {
       const { stale } = await entry.run();
-      await entry.sent();
+      await entry.sent(!stale);
       if (entry.trip) waiting.clear();
       if (stale || entry.reread) reread = true;
     } catch (err) {
@@ -860,7 +893,7 @@ async function sendEdits(uid: string, journey: JourneyForSync, edits: NonNullabl
         }
         // Only this entry has no place there (its stop is gone, its id is
         // taken): the mirror wins over it, and over nothing else.
-        await entry.sent();
+        await entry.sent(false);
         reread = true;
       } else if (ENTRY_REFUSED.includes(String(code))) {
         if (!reportedRefusals.has(entry.version)) reportError(err, 'sync:shared-edit-refused');
@@ -898,11 +931,17 @@ async function sendPlaced<T extends { stop_id: string | null }>(entry: T, send: 
   }
 }
 
-/** Owner side: friends who joined become travellers on the trip. */
+/** Owner side: friends who joined become travellers on the trip, and one no longer shared loses its code. */
 export async function pullMembersFromCloud(uid: string): Promise<void> {
+  // Read before the question: a trip shared in between is not in its answer.
+  const shared = (await getAllJourneysForSync()).filter((j) => j.share_code && !j.shared_owner_uid && !j.deleted);
   const snapshot = await getDocsFromServer(query(sharedJourneysCollection(), where('owner_uid', '==', uid)));
   for (const docSnap of snapshot.docs) {
     await syncJourneyMembers(docSnap.id, membersOf(docSnap.data()), uid);
+  }
+  const still = new Set(snapshot.docs.map((d) => d.id));
+  for (const journey of shared) {
+    if (!still.has(journey.sync_id)) await clearJourneyShareCodeBySyncId(journey.sync_id);
   }
 }
 
@@ -915,87 +954,26 @@ export async function pullMembersFromCloud(uid: string): Promise<void> {
 export async function pushAccommodationsToCloud(uid: string): Promise<void> {
   const allPlans = await getAllAccommodationsForSync();
   if (allPlans.length === 0) return;
-
   const plans_ = accommodationsCollection(uid);
-  const scope = await pushScope('accommodations', plans_, allPlans, (p) => p.id, (p) => p.updated_at);
-  const plans = scope.rows;
-  const cloud = scope.cloud;
-
-  let batch = writeBatch(db);
-  let ops = 0;
-  const commit = async () => {
-    if (ops === 0) return;
-    await batch.commit();
-    batch = writeBatch(db);
-    ops = 0;
-  };
-
-  for (const plan of plans) {
-    const localUpdatedAt = parseSyncStamp(plan.updated_at);
-    const cloudData = cloud.get(plan.id);
-    if (cloudData) {
-      const cloudUpdatedAt = cloudData.updated_at instanceof Timestamp ? cloudData.updated_at.toDate() : new Date(0);
-      if (cloudUpdatedAt >= localUpdatedAt) continue;
-    }
-    // No merge: an option removed here must disappear from the array too.
-    batch.set(doc(plans_, plan.id), {
-      journey_id: plan.journey_id,
-      stop_id: plan.stop_id,
-      needed: plan.needed,
-      status: plan.status,
-      check_in: plan.check_in,
-      check_out: plan.check_out,
-      requirements: plan.requirements,
-      options: plan.options,
-      selected_option_id: plan.selected_option_id,
-      booking: plan.booking,
-      notes: plan.notes,
-      local_id: plan.local_id,
-      updated_at: Timestamp.fromDate(localUpdatedAt),
-      synced_at: serverTimestamp(),
-      deleted: plan.deleted,
+  const scope = await pushScope('accommodations', plans_, allPlans, (p) => p.id, (p) => p.updated_at, (p) => p.dirty);
+  for (const plan of scope.rows) {
+    const cloudData = scope.cloud.get(plan.id);
+    if (!plan.dirty && cloudData && stampMs(cloudData.updated_at) >= parseSyncStamp(plan.updated_at).getTime()) continue;
+    await pushOver({
+      ref: doc(plans_, plan.id),
+      read: () => getAccommodationForSync(plan.id),
+      isUpToDate: (mine, cloud) => mine.deleted || (mine.dirty && mine.base ? stampMs(cloud.updated_at) === Date.parse(mine.base.updated_at ?? '') : null),
+      toCloud: ({ id: _i, updated_at: _u, followed: _f, dirty: _d, base: _b, ...mine }) => mine,
+      take: (cloud) => upsertAccommodationFromCloud(accommodationFromDoc(plan.id, cloud)),
+      sent: accommodationSent,
     });
-    ops++;
-    if (ops >= BATCH_LIMIT) await commit();
   }
-  await commit();
   await scope.done();
-  // The mirror gets every plan, not only the ones pushed just now.
-  await mirrorAccommodations(allPlans.filter((p) => !p.deleted));
 }
-
-/** What the mirror last got per shared trip, so an unchanged set is not written again. */
-const mirroredPlans = new Map<string, string>();
 
 /** Drop what this module remembers about the previous account's trips. */
 export function resetSyncState(): void {
   stopRealtimeSync();
-  mirroredPlans.clear();
-}
-
-/**
- * The plans of a shared trip, into its mirror, so the friends see where
- * everyone sleeps. The whole set every time (`updateDoc` replaces the map,
- * a removed plan disappears), skipped when nothing about it changed.
- */
-async function mirrorAccommodations(plans: { id: string; journey_id: string; updated_at: string }[]): Promise<void> {
-  const shared = (await getAllJourneysForSync()).filter((j) => j.share_code && !j.shared_owner_uid && !j.deleted);
-  for (const journey of shared) {
-    const mine = plans.filter((p) => p.journey_id === journey.sync_id);
-    const stamp = mine.map((p) => `${p.id}@${p.updated_at}`).sort().join('|');
-    if (mirroredPlans.get(journey.sync_id) === stamp) continue;
-    const map: Record<string, unknown> = {};
-    for (const p of mine) {
-      const { id, journey_id, updated_at, ...rest } = p as any;
-      map[id] = { ...rest, id, journey_id, updated_at };
-    }
-    try {
-      await updateDoc(doc(sharedJourneysCollection(), journey.sync_id), { accommodations: map });
-      mirroredPlans.set(journey.sync_id, stamp);
-    } catch (err) {
-      reportError(err, 'sync:accommodation-mirror');
-    }
-  }
 }
 
 /** The plans in a shared trip's mirror, as the friend's phone stores them. */
@@ -1008,7 +986,7 @@ function followedPlansOf(data: DocumentData) {
   }).filter((p) => p.check_in && p.check_out && p.journey_id);
 }
 
-function accommodationFromDoc(id: string, data: DocumentData) {
+function accommodationFromDoc(id: string, data: DocumentData): CloudAccommodation {
   const updatedAt = data.updated_at instanceof Timestamp
     ? data.updated_at.toDate().toISOString()
     : new Date().toISOString();
@@ -1092,7 +1070,9 @@ export async function pushActivitiesToCloud(uid: string): Promise<void> {
   const all = await getAllActivitiesForSync();
   if (all.length === 0) return;
   const coll = activitiesCollection(uid);
-  const scope = await pushScope('activities', coll, all, (a) => a.id, (a) => a.updated_at);
+  const scope = await pushScope('activities', coll, all, (a) => a.id, (a) => a.updated_at, (a) => a.dirty);
+  // Sent now, or older than what the cloud holds: either way no longer unsent.
+  const unsent: typeof all = [];
   let batch = writeBatch(db);
   let ops = 0;
   const commit = async () => {
@@ -1102,18 +1082,20 @@ export async function pushActivitiesToCloud(uid: string): Promise<void> {
     ops = 0;
   };
   for (const a of scope.rows) {
+    if (a.dirty) unsent.push(a);
     const localUpdatedAt = parseSyncStamp(a.updated_at);
     const cloudData = scope.cloud.get(a.id);
     if (cloudData) {
       const cloudUpdatedAt = cloudData.updated_at instanceof Timestamp ? cloudData.updated_at.toDate() : new Date(0);
       if (cloudUpdatedAt >= localUpdatedAt) continue;
     }
-    const { local_id: _l, followed: _f, id, updated_at: _u, ...rest } = a as typeof a & { followed?: boolean };
+    const { local_id: _l, followed: _f, dirty: _d, id, updated_at: _u, ...rest } = a;
     batch.set(doc(coll, id), { ...rest, updated_at: Timestamp.fromDate(localUpdatedAt), synced_at: serverTimestamp() });
     ops++;
     if (ops >= BATCH_LIMIT) await commit();
   }
   await commit();
+  for (const a of unsent) await clearActivityDirty(a.id, a.updated_at);
   await scope.done();
 }
 
@@ -1174,7 +1156,9 @@ export async function pushExpensesToCloud(uid: string): Promise<void> {
   const all = await getAllExpensesForSync();
   if (all.length === 0) return;
   const coll = expensesCollection(uid);
-  const scope = await pushScope('expenses', coll, all, (e) => e.id, (e) => e.updated_at);
+  const scope = await pushScope('expenses', coll, all, (e) => e.id, (e) => e.updated_at, (e) => e.dirty);
+  // Sent now, or older than what the cloud holds: either way no longer unsent.
+  const unsent: typeof all = [];
   let batch = writeBatch(db);
   let ops = 0;
   const commit = async () => {
@@ -1184,18 +1168,20 @@ export async function pushExpensesToCloud(uid: string): Promise<void> {
     ops = 0;
   };
   for (const e of scope.rows) {
+    if (e.dirty) unsent.push(e);
     const localUpdatedAt = parseSyncStamp(e.updated_at);
     const cloudData = scope.cloud.get(e.id);
     if (cloudData) {
       const cloudUpdatedAt = cloudData.updated_at instanceof Timestamp ? cloudData.updated_at.toDate() : new Date(0);
       if (cloudUpdatedAt >= localUpdatedAt) continue;
     }
-    const { local_id: _l, followed: _f, id, updated_at: _u, ...rest } = e as typeof e & { followed?: boolean };
+    const { local_id: _l, followed: _f, dirty: _d, id, updated_at: _u, ...rest } = e;
     batch.set(doc(coll, id), { ...rest, updated_at: Timestamp.fromDate(localUpdatedAt), synced_at: serverTimestamp() });
     ops++;
     if (ops >= BATCH_LIMIT) await commit();
   }
   await commit();
+  for (const e of unsent) await clearExpenseDirty(e.id, e.updated_at);
   await scope.done();
 }
 
@@ -1455,17 +1441,21 @@ export function startRealtimeSync(uid: string): Unsubscribe {
   // Trips shared: a friend joining becomes a traveller within seconds. A
   // mirror that disappeared means sharing was stopped, from here or through
   // account deletion.
+  const onTrip = new Map<string, string>();
   const unsubscribeShared = onSnapshot(query(sharedJourneysCollection(), where('owner_uid', '==', uid)), inOrder('shared', async (snapshot) => {
     for (const change of snapshot.docChanges()) {
       try {
         if (change.type === 'removed') {
           if (!snapshot.metadata.fromCache) {
-            // Shared again, the trip gets a new mirror, without the stays.
-            mirroredPlans.delete(change.doc.id);
             await clearJourneyShareCodeBySyncId(change.doc.id);
           }
         } else {
-          await syncJourneyMembers(change.doc.id, membersOf(change.doc.data()), uid);
+          const members = membersOf(change.doc.data());
+          await syncJourneyMembers(change.doc.id, members, uid);
+          // Somebody new: the documents kept for them here can go out now.
+          const uids = members.map((m) => m.uid).sort().join();
+          if ((onTrip.get(change.doc.id) ?? uids) !== uids) localChanged();
+          onTrip.set(change.doc.id, uids);
           const code = change.doc.get('invite_code');
           if (typeof code === 'string') await updateJourneyShareCodeBySyncId(change.doc.id, code);
         }

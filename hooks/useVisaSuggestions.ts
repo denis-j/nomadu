@@ -11,6 +11,9 @@ import {
 } from '../lib/visaFile';
 import { useAuth } from './useAuth';
 import { useCloudRefresh } from './useCloudRefresh';
+import { useHiddenTabs } from './useHiddenTabs';
+
+const NONE: TripVisaDocument[] = [];
 
 /** Visas kept in the tracker whose document this trip could use (lib/visaFile.ts). */
 export function useTripVisaSuggestions(journeyId: number, documents: JourneyDocument[], loaded: boolean) {
@@ -39,18 +42,24 @@ export function useTripVisaSuggestions(journeyId: number, documents: JourneyDocu
   return { visas, hide };
 }
 
-/** Visa documents on the user's trips that the tracker does not count yet. */
-export function useVisasFromTrips() {
+/**
+ * Visa documents on the user's trips (or on one of them) that the tracker
+ * does not count yet. None while the Tracking tab is switched off: taking
+ * one over happens there.
+ */
+export function useVisasFromTrips(journeyId?: number) {
+  const trackingHidden = useHiddenTabs().includes('stats');
   const uid = useAuth().user?.uid ?? null;
   const [documents, setDocuments] = useState<TripVisaDocument[]>([]);
 
   const refresh = useCallback(async () => {
     try {
-      setDocuments(await suggestVisasFromTrips(uid));
+      const found = await suggestVisasFromTrips(uid);
+      setDocuments(journeyId === undefined ? found : found.filter((d) => d.journey_id === journeyId));
     } catch (error) {
       console.error('Failed to look for visas on trips:', error);
     }
-  }, [uid]);
+  }, [uid, journeyId]);
 
   useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
   useCloudRefresh(refresh);
@@ -60,5 +69,5 @@ export function useVisasFromTrips() {
     await hideVisaSuggestion(visaSuggestionKey(doc));
   }, []);
 
-  return { documents, hide };
+  return { documents: trackingHidden ? NONE : documents, hide };
 }

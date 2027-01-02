@@ -42,6 +42,9 @@ function toUserFacingError(err: unknown): Error {
     return new Error('This feature is part of Nomadu Pro.');
   }
   if (code === 'functions/failed-precondition' && message) return new Error(message);
+  // No connection: the SDK says "internal" in small letters, a server that
+  // crashed answers INTERNAL. Worded as lib/i18n/errorText.ts knows it.
+  if (code === 'functions/internal' && message === 'internal') return new Error('Network request failed');
   if (code === 'functions/unauthenticated') {
     return new Error('Please sign in to use this feature.');
   }
@@ -225,6 +228,8 @@ export interface LinkImport {
   image_url: string | null;
   author: string | null;
   caption: string | null;
+  /** What the page calls itself. Missing from servers before this. */
+  title?: string | null;
   activities: ImportedActivity[];
 }
 

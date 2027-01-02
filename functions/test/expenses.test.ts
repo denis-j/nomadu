@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { Timestamp, __get, __reset, __seed } from './fakeFirestore';
 import { serve } from '../src/agent';
 import { expenseMirrorEntry, join, refreshMirrorExpense, setMemberCanEdit, share, updateSharedExpenseFor } from '../src/share';
-import { balances, equalShares, guessCategory, isEqualSplit, keptShares, normalizeExpense, openBalances, parseQuickEntry, rescaleShares, settleUp, totals, tripTotals } from '../../lib/expenseModel';
+import { balances, betweenPeople, equalShares, guessCategory, isEqualSplit, keptShares, normalizeExpense, openBalances, parseQuickEntry, pickedStop, rescaleShares, settleUp, tileAmount, totals, tripTotals } from '../../lib/expenseModel';
 import { amountText, parseAmount } from '../../lib/amounts';
 import { errorText } from '../../lib/i18n/errorText';
 import { activeLanguage, setActiveLanguage } from '../../lib/i18n/locale';
@@ -84,6 +84,38 @@ describe('splitting and settling', () => {
       { from: 'anna', to: 'me', amount: 10, currency: 'EUR' },
       { from: 'me', to: 'anna', amount: 250, currency: 'THB' },
     ]);
+  });
+
+  test('alone on the trip there are no parts, until an expense names another', () => {
+    assert.equal(betweenPeople(['me'], []), false);
+    assert.equal(betweenPeople(['me'], [{ paid_by: 'me', shares: [{ traveller_id: 'me', amount: 5 }] }, { paid_by: null, shares: [] }]), false);
+    assert.equal(betweenPeople(['me', 'anna'], []), true);
+    // Anna has left since: what was split with her still counts.
+    assert.equal(betweenPeople(['me'], [{ paid_by: 'me', shares: equalShares(10, ['me', 'anna']) }]), true);
+    assert.equal(betweenPeople(['me'], [{ paid_by: 'anna', shares: [] }]), true);
+  });
+
+  test('the stop goes with the day until somebody picked another', () => {
+    const stops = LEGS.map((l) => ({ id: l.sync_id, start_date: l.start_date, end_date: l.end_date }));
+    const at = (stop_id: string | null, date: string, category: 'food' | 'stay' = 'food') => pickedStop({ stop_id, date, category }, stops);
+    assert.equal(at('s1', '2026-11-02'), undefined);
+    assert.equal(at(null, '2026-10-01'), undefined);
+    assert.equal(at('s2', '2026-11-02'), 's2');
+    assert.equal(at('s2', '2026-10-01'), 's2');
+    assert.equal(at(null, '2026-11-02'), null);
+    assert.equal(at('removed', '2026-11-02'), undefined);
+    // A stay stays where the bed is, also when it was filed on a day there.
+    assert.equal(at('s1', '2026-11-02', 'stay'), 's1');
+    assert.equal(at(null, '2026-10-01', 'stay'), undefined);
+    assert.equal(at('removed', '2026-11-02', 'stay'), undefined);
+  });
+
+  test('a tile writes whole units with the code behind, and cents only below ten', () => {
+    const before = activeLanguage();
+    setActiveLanguage('de');
+    assert.deepEqual(tileAmount(1404.9, 'EUR'), { value: '1.405', unit: 'EUR' });
+    assert.deepEqual(tileAmount(3.77, 'EUR'), { value: '3,77', unit: 'EUR' });
+    setActiveLanguage(before);
   });
 
   test('one typed line comes apart into what, how much and in what', () => {

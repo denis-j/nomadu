@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { LinearGradient } from 'expo-linear-gradient';
-import { CITY_SPAN, PinsMap } from './activities/PinsMap';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { CITY_SPAN, PLACE_SPAN, PinsMap } from './activities/PinsMap';
 import { Flag } from './Flag';
 import { PriceTag } from './StayPoster';
 import { MapGround } from './TripRouteMap';
@@ -88,14 +89,36 @@ export function StaysMap({ pins, city, countryCode, name, line, width, onPress }
           </Pressable>
         </View>
       ))}
-      <Plate {...plateProps} style={[styles.plate, !hasGlass && styles.plateFallback]} pointerEvents="none">
-        <Flag code={countryCode} size={22} />
-        <View style={styles.plateText}>
-          <Text style={styles.name} numberOfLines={1}>{name}</Text>
-          <Text style={styles.line} numberOfLines={1}>{line}</Text>
-        </View>
-      </Plate>
+      <MapPlate leading={<Flag code={countryCode} size={22} />} name={name} line={line} />
     </View>
+  );
+}
+
+/**
+ * The places of the whole trip, a pin each: the map the things to do have
+ * under "All", with the same plate. Prices of different cities say nothing to
+ * each other. While no place has a point it shows the stops.
+ */
+export function TripStaysMap({ places, stops, name }: { places: RoutePoint[]; stops: RoutePoint[]; name: string }) {
+  const pins = places.length ? places : stops;
+  if (!pins.length) return null;
+  return (
+    <View style={styles.map}>
+      <PinsMap pins={pins} singleSpan={places.length ? PLACE_SPAN : CITY_SPAN} style={StyleSheet.absoluteFill} />
+      <MapPlate leading={<Ionicons name="bed-outline" size={18} color={Colors.text} />} name={name} />
+    </View>
+  );
+}
+
+function MapPlate({ leading, name, line }: { leading: ReactNode; name: string; line?: string }) {
+  return (
+    <Plate {...plateProps} style={[styles.plate, !hasGlass && styles.plateFallback]} pointerEvents="none">
+      {leading}
+      <View style={styles.plateText}>
+        <Text style={styles.name} numberOfLines={1}>{name}</Text>
+        {line ? <Text style={styles.line} numberOfLines={1}>{line}</Text> : null}
+      </View>
+    </Plate>
   );
 }
 

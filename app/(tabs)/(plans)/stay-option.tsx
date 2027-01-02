@@ -13,10 +13,12 @@ import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useAccommodation } from '../../../hooks/useAccommodations';
+import { useTrip } from '../../../hooks/useTrip';
 import { formatMoney, nightsBetween, optionNightlyPrice, type AccommodationPlan } from '../../../lib/accommodationModel';
 import { changeAccommodation } from '../../../lib/accommodations';
 import { amountText } from '../../../lib/amounts';
 import { formatDayRange } from '../../../lib/days';
+import { amenityName } from '../../../components/stayVerdict';
 import { formatAmount } from '../../../lib/expenseModel';
 import { errorText } from '../../../lib/i18n/errorText';
 import { appLocale } from '../../../lib/i18n/locale';
@@ -48,7 +50,7 @@ export default function SavedPlaceSheet() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
   const router = useRouter();
-  const readOnly = params.readOnly === '1';
+  const { readOnly } = useTrip(params.journeySyncId, params.readOnly);
   const { plan, loaded } = useAccommodation(params.stopSyncId);
 
   if (!params.stopSyncId || !params.journeySyncId || !params.optionId) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
@@ -86,7 +88,7 @@ export default function SavedPlaceSheet() {
 
   const rows = ([
     ['alert-circle-outline', t('stays.lookTwice'), o.risks, true],
-    ['checkmark-circle-outline', t('stays.has'), o.amenities.map((a) => t(`amenities.${a}`)).join(', ')],
+    ['checkmark-circle-outline', t('stays.has'), o.amenities.map((a) => amenityName(a, t)).join(', ')],
     ['chatbubble-outline', t('stays.reviews'), o.review_count === null ? null : o.review_count.toLocaleString(appLocale())],
     ['cash-outline', t('stays.fees'), o.fees ? formatMoney(o.fees, o.currency) : null],
     ['refresh-outline', t('stays.cancellation'), o.cancellation_policy],
@@ -99,7 +101,7 @@ export default function SavedPlaceSheet() {
   // Only what is known: a tile with a dash in it says nothing.
   const tiles = [
     nightly !== null && o.currency ? <StatTile key="night" label={t('plans.perNight')} value={formatAmount(Math.round(nightly))} unit={o.currency} /> : null,
-    total && o.currency ? <StatTile key="total" label={nightsText(o.check_in, o.check_out, t)} value={total.about ? t('stays.about', { amount: formatAmount(total.amount) }) : formatAmount(total.amount)} unit={total.about ? undefined : o.currency} /> : null,
+    total && o.currency ? <StatTile key="total" label={nightsText(o.check_in, o.check_out, t)} value={total.about ? t('stays.about', { amount: formatAmount(total.amount) }) : formatAmount(total.amount)} unit={o.currency} /> : null,
     o.rating !== null ? <StatTile key="rating" label={t('plans.rating')} value={`★ ${amountText(o.rating)}`} unit={o.rating_scale === 10 ? '/10' : undefined} /> : null,
   ].filter(Boolean);
 
@@ -115,7 +117,7 @@ export default function SavedPlaceSheet() {
         )}
 
         <View style={[styles.header, !(o.image_url || point) && styles.headerAlone]}>
-          <Text style={styles.title}>{o.name}</Text>
+          <Text style={styles.title} numberOfLines={2}>{o.name}</Text>
           {o.platform || o.address ? <Text style={styles.where}>{[o.platform, o.address].filter(Boolean).join(' · ')}</Text> : null}
         </View>
 

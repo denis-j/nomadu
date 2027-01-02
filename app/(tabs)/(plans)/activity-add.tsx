@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -6,24 +6,26 @@ import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { FormScrollView } from '../../../components/FormScrollView';
-import { categoryIcon } from '../../../components/activities/visuals';
-import { TextArea, TextRow, parseLink } from '../../../components/accommodationForm';
+import { SOURCE_MARK, categoryIcon } from '../../../components/activities/visuals';
+import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
+import { Flag } from '../../../components/Flag';
 import { FormField } from '../../../components/FormField';
-import { GlassPill } from '../../../components/GlassPill';
 import { MissingRoute } from '../../../components/MissingRoute';
+import { PillRow } from '../../../components/PillRow';
 import { Card, ChoiceRow, Hint, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
-import { addActivity, getActivity, moveActivity, updateActivity, type LocalActivity } from '../../../lib/activities';
-import { ACTIVITY_CATEGORIES, firstUrl, type ActivityCategory } from '../../../lib/activityModel';
+import { addActivity, getActivitiesForJourney, getActivity, moveActivity, updateActivity, type LocalActivity } from '../../../lib/activities';
+import { ACTIVITY_CATEGORIES, firstUrl, normalizeActivity, sameFind, type ActivityCategory } from '../../../lib/activityModel';
 import { importActivityLink, type ImportedActivity, type LinkImport } from '../../../lib/ai';
-import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/database';
+import { currencyForCountry } from '../../../lib/currencies';
+import { getJourneyWithLegs, type JourneyLeg } from '../../../lib/database';
+import { formatDayRange } from '../../../lib/days';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { HeaderAction } from '../../../components/HeaderAction';
-import { appLocale } from '../../../lib/i18n/locale';
 import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = {
@@ -32,11 +34,9 @@ type Params = {
   journeySyncId: string;
   /** Opened from one stop: what is added lands there unless said otherwise. */
   stopSyncId?: string;
-  /** An existing activity: the same form, filled in, and "Edit" on top. */
+  /** An existing activity: the same form, filled in. */
   id?: string;
 };
-
-const fmtShort = (ymd: string) => parseDate(ymd).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
 
 /**
  * The system's own paste button where there is one (iOS 16+). Reading the
@@ -49,10 +49,11 @@ const Clipboard = requireOptionalNativeModule('ExpoClipboard')
 const PasteButton = Clipboard?.isPasteButtonAvailable ? Clipboard.ClipboardPasteButton : null;
 
 /**
- * Adding to the things to do, as the other forms in the app: grey labels
- * over glass cards, a checkmark to save. From a post (paste the link, see
- * the places found in it, keep the ones you want) or by hand (a name, what
- * kind, where). Editing is the same form with the fields filled in.
+ * Adding to the things to do, as the other forms of a trip: glass cards
+ * whose fields name themselves, a grey label only over a choice, a
+ * checkmark to save. From a post (paste the link, see the places found in
+ * it, keep the ones you want) or by hand (a name, the kind, the stop, where
+ * and what it costs). Editing is the same form with the fields filled in.
  */
 export default function ActivityAddSheet() {
   const { t } = useTranslation();
@@ -69,7 +70,7 @@ export default function ActivityAddSheet() {
 
   if (!params.journeySyncId) return <MissingRoute title={t('nav.thingsToDo')} message={t('documents.tripGone')} />;
   if (params.id && existing === null) return <MissingRoute title={t('nav.thingsToDo')} message={t('activities.notHere')} />;
-  if (existing === undefined) return <Stack.Screen options={{ title: t('nav.edit') }} />;
+  if (existing === undefined) return <Stack.Screen options={{ title: t('activities.edit') }} />;
 
   const defaultStop = params.stopSyncId ?? null;
   return params.mode === 'manual' || existing
@@ -79,22 +80,38 @@ export default function ActivityAddSheet() {
 
 // ─── Which stop ──────────────────────────────────────────────────────────────
 
-/** The stops as choice rows, and "not placed yet" last. */
-function StopChoices({ legs, value, onPick }: { legs: JourneyLeg[]; value: string | null; onPick: (id: string | null) => void }) {
+const FLAG = 18;
+
+/** As wide as the flags above it, so the names stay in one line. */
+function StopMark({ icon }: { icon: keyof typeof Ionicons.glyphMap }) {
+  return (
+    <View style={styles.stopMark}>
+      <Ionicons name={icon} size={18} color={Colors.textSecondary} />
+    </View>
+  );
+}
+
+/** The stops as choice rows with their flags, "no stop" last. `children` is a choice before them. */
+function StopChoices({ legs, value, onPick, children }: { legs: JourneyLeg[]; value: string | null; onPick: (id: string | null) => void; children?: ReactNode }) {
   const { t } = useTranslation();
   return (
-    <Card>
-      {legs.filter((l) => l.sync_id).map((l) => (
-        <ChoiceRow
-          key={l.sync_id}
-          title={l.city}
-          subtitle={`${fmtShort(l.start_date)} – ${fmtShort(l.end_date)}`}
-          selected={value === l.sync_id}
-          onPress={() => onPick(l.sync_id!)}
-        />
-      ))}
-      <ChoiceRow title={t('activities.notPlacedYet')} subtitle={t('activities.somewhereDecide')} selected={value === null} onPress={() => onPick(null)} last />
-    </Card>
+    <>
+      <SectionLabel>{t('activities.stop')}</SectionLabel>
+      <Card>
+        {children}
+        {legs.filter((l) => l.sync_id).map((l) => (
+          <ChoiceRow
+            key={l.sync_id}
+            leading={<Flag code={l.country_code} size={FLAG} />}
+            title={l.city}
+            subtitle={formatDayRange(l.start_date, l.end_date)}
+            selected={value === l.sync_id}
+            onPress={() => onPick(l.sync_id!)}
+          />
+        ))}
+        <ChoiceRow leading={<StopMark icon="pin-outline" />} title={t('activities.notPlaced')} selected={value === null} onPress={() => onPick(null)} last />
+      </Card>
+    </>
   );
 }
 
@@ -109,28 +126,38 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
   const [url, setUrl] = useState(existing?.url ?? '');
   const [notes, setNotes] = useState(existing?.notes ?? '');
   const [stop, setStop] = useState<string | null>(existing ? existing.stop_id : defaultStop);
+  const [price, setPrice] = useState(amountText(existing?.price ?? null));
+  const [currency, setCurrency] = useState(existing?.price == null ? '' : existing.currency ?? '');
   const [saving, setSaving] = useState(false);
-  const close = useDiscardGuard(useChanged([title, category, place, address, url, notes, stop]), { saving });
+  // The currency only counts with a price.
+  const close = useDiscardGuard(useChanged([title, category, place, address, url, notes, stop, price, price && currency]), { saving });
+  // Without a stop the trip's first one, as for an expense.
+  const at = legs.find((l) => l.sync_id === stop) ?? legs[0];
+  const suggested = existing?.currency ?? currencyForCountry(at?.country_code) ?? 'EUR';
 
   const save = async () => {
     if (saving || !title.trim()) return;
     setSaving(true);
     try {
+      const amount = parseAmount(price, currency);
+      const fields = {
+        title,
+        category,
+        place: place || null,
+        address: address || null,
+        url: parseLink(url),
+        // An emptied price takes its currency along.
+        price: amount,
+        currency: amount === null ? null : currency || suggested,
+        notes: notes.trim() || null,
+      };
       if (existing) {
         // A place renamed is looked up again: the old point was for the old name.
         const placeChanged = (place || null) !== existing.place || (address || null) !== existing.address;
-        await updateActivity(existing.id, {
-          title,
-          category,
-          place: place || null,
-          address: address || null,
-          url: parseLink(url),
-          notes: notes.trim() || null,
-          ...(placeChanged && { latitude: null, longitude: null }),
-        });
+        await updateActivity(existing.id, { ...fields, ...(placeChanged && { latitude: null, longitude: null }) });
         if (stop !== existing.stop_id) await moveActivity(existing.id, stop);
       } else {
-        await addActivity(journeySyncId, stop, { title, category, place: place || null, address: address || null, url: parseLink(url), notes: notes.trim() || null, source: 'manual' });
+        await addActivity(journeySyncId, stop, { ...fields, source: 'manual' });
         track({ name: 'activity_added', props: { source: 'manual' } });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -144,50 +171,39 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
 
   return (
     <>
-      <Stack.Screen options={{ title: existing ? t('nav.edit') : t('activities.addSomething'), headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={!title.trim()} busy={saving} /> }} />
+      <Stack.Screen options={{ title: existing ? t('activities.edit') : t('activities.addSomething'), headerRight: () => <HeaderAction onPress={save} label={t('common.save')} disabled={!title.trim()} busy={saving} /> }} />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
-        <SectionLabel>{t('activities.what')}</SectionLabel>
         <Card>
           <FormField
             value={title}
             onChangeText={setTitle}
-            placeholder={t('activities.whatPlaceholder')}
+            placeholder={t('activities.namePlaceholder')}
             autoFocus={!existing}
             returnKeyType="done"
           />
         </Card>
 
-        {/* One row to swipe through, not a wall of twelve. */}
         <SectionLabel>{t('activities.kind')}</SectionLabel>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.kindsScroll} contentContainerStyle={styles.kinds} keyboardShouldPersistTaps="handled">
-          {ACTIVITY_CATEGORIES.map((c) => {
-            const on = c === category;
-            return (
-              <GlassPill key={c} active={on} onPress={() => { Haptics.selectionAsync(); setCategory(c); }}>
-                <View style={styles.pillInner}>
-                  <Ionicons name={categoryIcon(c)} size={14} color={on ? Colors.white : Colors.text} />
-                  <Text style={[styles.pillLabel, on && styles.pillLabelActive]}>{t(`activityCat.${c}`)}</Text>
-                </View>
-              </GlassPill>
-            );
-          })}
-        </ScrollView>
+        <PillRow
+          bleed={20}
+          options={ACTIVITY_CATEGORIES.map((c) => ({
+            key: c,
+            label: t(`activityCat.${c}`),
+            icon: categoryIcon(c),
+            active: c === category,
+            onPress: () => setCategory(c),
+          }))}
+        />
 
-        {legs.length > 1 && (
-          <>
-            <SectionLabel>{t('activities.onTheTrip')}</SectionLabel>
-            <StopChoices legs={legs} value={stop} onPick={setStop} />
-          </>
-        )}
+        {legs.length > 1 && <StopChoices legs={legs} value={stop} onPick={setStop} />}
 
-        <SectionLabel>{t('activities.where')}</SectionLabel>
         <Card>
           <TextRow label={t('activities.place')} value={place} onCommit={setPlace} live autoCapitalize="words" />
           <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live />
-          <TextRow label={t('activities.website')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" last />
+          <TextRow label={t('activities.website')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" />
+          <MoneyRow label={t('activities.price')} amount={price} currency={currency} suggested={suggested} onCommit={(a, c) => { setPrice(a); setCurrency(c); }} live last />
         </Card>
 
-        <SectionLabel>{t('plans.notes')}</SectionLabel>
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('activities.notesPlaceholder')} last />
         </Card>
@@ -198,6 +214,18 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
 
 // ─── From a post ─────────────────────────────────────────────────────────────
 
+/**
+ * What a post without places is kept as: a page or a video has a title of its
+ * own, a reel only its first line. Cut between two words, not within one.
+ */
+function postTitle({ source, title = null, caption, author }: LinkImport): string | null {
+  const line = caption?.split('\n')[0]?.trim() || null;
+  const text = (source === 'tiktok' || source === 'instagram' ? line || title : title || line) || author;
+  if (!text || text.length <= 100) return text;
+  const space = text.lastIndexOf(' ', 99);
+  return `${text.slice(0, space > 40 ? space : 99)}…`;
+}
+
 /** 'guess' keeps what the post said per place; a stop id puts them all there; null leaves them unplaced. */
 type Placement = 'guess' | string | null;
 
@@ -206,10 +234,16 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
   const [url, setUrl] = useState('');
   const [reading, setReading] = useState(false);
   const [result, setResult] = useState<LinkImport | null>(null);
-  const [picks, setPicks] = useState<{ item: ImportedActivity; on: boolean }[]>([]);
+  const [picks, setPicks] = useState<{ item: ImportedActivity; on: boolean; saved: boolean }[]>([]);
   const [placement, setPlacement] = useState<Placement>(defaultStop);
   const [saving, setSaving] = useState(false);
   const close = useDiscardGuard(!!url.trim() || !!result, { saving });
+  // Left while the post was still being read: what comes of it is nobody's business any more.
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => { left.current = true; };
+  }, []);
 
   const pasted = (text: string) => {
     const found = firstUrl(text);
@@ -218,6 +252,7 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
   };
 
   const read = async () => {
+    if (reading) return;
     const link = firstUrl(url.trim());
     if (!link) {
       showToast(t('activities.pasteLinkError'), 'error');
@@ -229,13 +264,20 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
         .filter((l) => l.sync_id)
         .map((l) => ({ id: l.sync_id!, city: l.city, country: l.country, start_date: l.start_date, end_date: l.end_date }));
       const res = await importActivityLink(link, stops);
+      // The same post again: what it gave the first time is not taken twice.
+      const before = (await getActivitiesForJourney(journeySyncId)).filter((a) => a.source_url === res.source_url);
+      if (left.current) return;
       track({ name: 'activity_link_imported', props: { source: res.source, found: res.activities.length } });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setResult(res);
-      setPicks(res.activities.map((item) => ({ item, on: true })));
+      setPicks(res.activities.map((item) => {
+        const saved = before.some((a) => sameFind(a, item));
+        return { item, on: !saved, saved };
+      }));
       // Where the post put them, when it could; else where the page was opened from.
       setPlacement(res.activities.some((x) => x.stop_id) ? 'guess' : defaultStop);
     } catch (err: any) {
+      if (left.current) return;
       showToast(errorText(err, t('activities.couldNotReadPost')), 'error');
     } finally {
       setReading(false);
@@ -249,7 +291,7 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
   // "Hamburg · 2, Lisbon · 1": what the post said, summed up for its choice row.
   const guessLine = (() => {
     const counts = new Map<string, number>();
-    for (const p of picks) {
+    for (const p of chosen.length > 0 ? chosen : picks) {
       const city = cityOf(p.item.stop_id) ?? cityOf(defaultStop) ?? t('activities.notPlaced');
       counts.set(city, (counts.get(city) ?? 0) + 1);
     }
@@ -259,13 +301,14 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
   const save = async () => {
     if (!result || saving) return;
     const items = keepPost
-      ? [{ title: result.caption?.split('\n')[0]?.slice(0, 100) || result.author || t('activities.savedPost'), category: 'other' as ActivityCategory, place: null, address: null, stop_id: null, notes: result.caption }]
+      ? [{ title: postTitle(result) || t('activities.savedPost'), category: 'other' as ActivityCategory, place: null, address: null, stop_id: null, notes: result.caption }]
       : chosen.map((p) => p.item);
     if (items.length === 0) return;
     setSaving(true);
     try {
-      for (const item of items) {
-        await addActivity(journeySyncId, stopFor(item), {
+      const entries = items.map((item) => ({
+        stop: stopFor(item),
+        fields: {
           title: item.title,
           category: item.category,
           place: item.place,
@@ -274,8 +317,11 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
           source: result.source,
           source_url: result.source_url,
           image_url: result.image_url,
-        });
-      }
+        },
+      }));
+      // All or none: one refused half way left the first ones there, and the next try added them again.
+      for (const { fields } of entries) normalizeActivity(fields);
+      for (const { stop, fields } of entries) await addActivity(journeySyncId, stop, fields);
       track({ name: 'activity_added', props: { source: result.source } });
       close();
       showToast(items.length === 1 ? t('plans.saved') : t('activities.countSaved', { count: items.length }));
@@ -288,13 +334,12 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
   return (
     <>
       {/* A link needs half a screen; the places found need the whole one. */}
-      <Stack.Screen options={{ title: result ? t('activities.foundInPost') : t('activities.fromPost'), sheetAllowedDetents: result ? [0.9, 1.0] : [0.46], headerRight: () => (result
+      <Stack.Screen options={{ title: !result ? t('activities.fromPost') : keepPost ? t('activities.thePost') : t('activities.foundInPost'), sheetAllowedDetents: result ? [0.9, 1.0] : [0.46], headerRight: () => (result
         ? <HeaderAction onPress={save} label={keepPost ? t('activities.keepAsIdea') : t('common.save')} disabled={!keepPost && chosen.length === 0} busy={saving} />
         : <HeaderAction onPress={read} label={t('activities.findPlaces')} next disabled={!url.trim()} busy={reading} />) }} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={result ? visaFormStyles.content : styles.linkContent} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
         {!result ? (
           <>
-            <SectionLabel>{t('plans.link')}</SectionLabel>
             <Card>
               <FormField
                 value={url}
@@ -353,40 +398,33 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
                     <ChoiceRow
                       key={`${p.item.title}-${i}`}
                       title={p.item.title}
-                      subtitle={[t(`activityCat.${p.item.category}`), p.item.place && p.item.place !== p.item.title ? p.item.place : null].filter(Boolean).join(' · ')}
+                      subtitle={p.saved ? t('activities.alreadySaved') : [t(`activityCat.${p.item.category}`), p.item.place && p.item.place !== p.item.title ? p.item.place : null].filter(Boolean).join(' · ')}
                       selected={p.on}
                       onPress={() => setPicks((prev) => prev.map((x, j) => (j === i ? { ...x, on: !x.on } : x)))}
                       last={i === picks.length - 1}
                     />
                   ))}
                 </Card>
-                <Hint>{t('activities.tapToLeaveOut')}</Hint>
+                {chosen.length > 0 && <Hint>{t('activities.tapToLeaveOut')}</Hint>}
               </>
             )}
 
             {legs.length > 0 && (
-              <>
-                <SectionLabel>{t('activities.onTheTrip')}</SectionLabel>
-                <Card>
-                  {!keepPost && picks.some((p) => p.item.stop_id) && (
-                    <ChoiceRow title={t('activities.wherePostSays')} subtitle={guessLine} selected={placement === 'guess'} onPress={() => setPlacement('guess')} />
-                  )}
-                  {legs.filter((l) => l.sync_id).map((l) => (
-                    <ChoiceRow
-                      key={l.sync_id}
-                      title={l.city}
-                      subtitle={`${fmtShort(l.start_date)} – ${fmtShort(l.end_date)}`}
-                      selected={placement === l.sync_id}
-                      onPress={() => setPlacement(l.sync_id!)}
-                    />
-                  ))}
-                  <ChoiceRow title={t('activities.notPlacedYet')} selected={placement === null} onPress={() => setPlacement(null)} last />
-                </Card>
-              </>
+              <StopChoices legs={legs} value={placement} onPick={setPlacement}>
+                {!keepPost && picks.some((p) => p.item.stop_id) && (
+                  <ChoiceRow
+                    leading={<StopMark icon={SOURCE_MARK[result.source]?.icon ?? 'link'} />}
+                    title={t('activities.wherePostSays')}
+                    subtitle={guessLine}
+                    selected={placement === 'guess'}
+                    onPress={() => setPlacement('guess')}
+                  />
+                )}
+              </StopChoices>
             )}
 
             <View style={styles.footer}>
-              <Pressable onPress={() => { setResult(null); setPicks([]); }} style={styles.secondary}>
+              <Pressable onPress={() => { setResult(null); setPicks([]); setUrl(''); }} style={styles.secondary}>
                 <Text style={styles.secondaryText}>{t('activities.anotherLink')}</Text>
               </Pressable>
             </View>
@@ -398,12 +436,8 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
 }
 
 const styles = StyleSheet.create({
-
-  kindsScroll: { marginHorizontal: -20 },
-  kinds: { paddingHorizontal: 20, gap: 8 },
-  pillInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  pillLabel: { ...Typography.label, fontWeight: '600' },
-  pillLabelActive: { color: Colors.white },
+  // A flag is 1.6 times as wide as it is high.
+  stopMark: { width: FLAG * 1.6, alignItems: 'center' },
 
   // The link step alone: no room kept for a tab bar the half sheet never meets.
   linkContent: { padding: 20, gap: 14, paddingBottom: 28 },

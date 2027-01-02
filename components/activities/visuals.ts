@@ -10,6 +10,9 @@ import {
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
+/** Things to do, wherever they are named as a whole. The sparkles belong to what the AI suggests. */
+export const ACTIVITIES_ICON = 'compass-outline' satisfies IconName;
+
 /** A kind's symbol, monochrome like every other icon on the itinerary. */
 export function categoryIcon(category: ActivityCategory): IconName {
   return ACTIVITY_CATEGORY_ICONS[category] as IconName;
@@ -25,12 +28,12 @@ export const SOURCE_MARK: Partial<Record<ActivitySource, { icon: IconName; label
   link: { icon: 'link', label: 'Link' },
 };
 
-/** The status menu, the same on the list and on the sheet. SF Symbols, for the system menu. */
+/** The status menu on the sheet. SF Symbols, for the system menu; the check is for booked, as everywhere. */
 const STATUS_SYMBOL: Record<ActivityStatus, string> = {
   idea: 'lightbulb',
   planned: 'calendar',
-  booked: 'ticket',
-  done: 'checkmark.circle',
+  booked: 'checkmark.circle',
+  done: 'flag.checkered',
 };
 
 export function statusOptions(t: (key: string) => string): DropdownOption[] {

@@ -27,11 +27,20 @@ import { HttpsError, onCall, onRequest, type CallableRequest } from 'firebase-fu
 import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import * as logger from 'firebase-functions/logger';
 import { avatarSeed } from '../../lib/avatarSeed';
-import { ACCOMMODATION_STATUSES, AccommodationValidationError } from '../../lib/accommodationModel';
+import {
+  ACCOMMODATION_STATUSES,
+  AccommodationValidationError,
+  MAX_OPTIONS,
+  type AccommodationBooking,
+  type AccommodationOption,
+  type AccommodationRequirements,
+  type AccommodationStatus,
+} from '../../lib/accommodationModel';
 import { MAX_ACTIVITIES_PER_JOURNEY, normalizeActivity, type ActivityFields } from '../../lib/activityModel';
 import { MAX_EXPENSES_PER_JOURNEY, normalizeExpense, type ExpenseFields } from '../../lib/expenseModel';
-import { chainDates } from '../../lib/days';
 import { memberTravellerId, withMember, withoutMember } from '../../lib/members';
+import { mergeLegs, mergePlan } from '../../lib/tripMerge';
+import { stampAfter } from './stamp';
 import { todayAt } from './userToday';
 
 const REGION = 'us-central1';
@@ -121,7 +130,8 @@ interface SharedDoc {
   owner_name: string;
   invite_code: string;
   member_uids: string[];
-  members: Record<string, { name: string; joined_at: Timestamp; avatar?: string; can_edit?: boolean }>;
+  /** `traveller_id`: the row they had on an earlier visit, when it was not the one derived from their account. */
+  members: Record<string, { name: string; joined_at: Timestamp; avatar?: string; can_edit?: boolean; traveller_id?: string }>;
   owner_avatar?: string;
   title: string;
   legs: any[];
@@ -248,6 +258,8 @@ export async function join(uid: string, data: { code?: unknown; name?: unknown }
   const profile = await getFirestore().doc(`users/${uid}`).get();
   const avatar = await profileAvatar(uid);
   const name = cleanName(data.name, cleanName(profile.get('displayName'), 'Friend'));
+  const kept = (await getFirestore().collection(SHARED_OWNERS).doc(journeyId).get()).get('rows')?.[uid];
+  const row: string | null = typeof kept === 'string' ? kept : null;
   // Read and write in one transaction: two people joining at the same moment
   // each wrote the member list they had read, and one of them vanished from
   // it; parallel joins could also go past MAX_MEMBERS.
@@ -266,12 +278,27 @@ export async function join(uid: string, data: { code?: unknown; name?: unknown }
       ...(avatar && { avatar }),
       // Opening the link again must not take away what the owner granted.
       ...(members[uid]?.can_edit === true && { can_edit: true }),
+      ...(row && { traveller_id: row }),
     };
-    tx.update(shared.ref, { member_uids: uids, members });
+    // Their row right away, not only once the owner's trip has been copied
+    // over: until then their own phone did not know whose debts are theirs.
+    tx.update(shared.ref, { member_uids: uids, members, travellers: withMember(fresh.travellers ?? [], journeyId, { uid, name, avatar, row }) });
   });
-  await changeOwnTravellers(x.owner_uid, journeyId, (t) => withMember(t, journeyId, { uid, name, avatar }));
+  await changeOwnTravellers(x.owner_uid, journeyId, (t) => withMember(t, journeyId, { uid, name, avatar, row }));
   logger.info('journey joined', { uid, journeyId });
   return { journey_id: journeyId, title: x.title, owner_name: x.owner_name };
+}
+
+/**
+ * Someone is about to leave who had taken over a name the owner typed in.
+ * What they paid and owe is filed under that row's id, so it is noted for the
+ * day they come back: with a new id their debts were nobody's. Kept with the
+ * claim on the trip, which no phone reads and which outlives the sharing.
+ */
+async function keepRow(journeyId: string, x: SharedDoc, uid: string): Promise<void> {
+  const row = (x.travellers ?? []).find((t) => t?.uid === uid)?.sync_id;
+  if (typeof row !== 'string' || row === memberTravellerId(journeyId, uid)) return;
+  await getFirestore().collection(SHARED_OWNERS).doc(journeyId).set({ owner_uid: x.owner_uid, rows: { [uid]: row } }, { merge: true });
 }
 
 /** Member: step off. Owner: stop sharing altogether. */
@@ -282,6 +309,7 @@ export async function leave(uid: string, data: { journeyId?: unknown }) {
   if (!shared.exists) return { ok: true };
   const x = shared.data() as SharedDoc;
   if (x.owner_uid === uid) return unshare(uid, { journeyId });
+  await keepRow(journeyId, x, uid);
   const members = { ...(x.members ?? {}) };
   delete members[uid];
   await ref.update({ member_uids: (x.member_uids ?? []).filter((m) => m !== uid), members });
@@ -367,6 +395,7 @@ export async function removeMember(uid: string, data: { journeyId?: unknown; mem
   const x = shared.data() as SharedDoc;
   if (x.owner_uid !== uid) throw new HttpsError('permission-denied', 'Not your trip.');
   if (memberUid === uid) throw new HttpsError('failed-precondition', 'You cannot remove yourself; stop sharing instead.');
+  await keepRow(journeyId, x, memberUid);
   const members = { ...(x.members ?? {}) };
   delete members[memberUid];
   const db = getFirestore();
@@ -494,7 +523,7 @@ export async function updateShared(uid: string, data: { journeyId?: unknown; tit
     const current = await tx.get(own);
     if (!current.exists || current.get('deleted') === true) throw new HttpsError('not-found', 'This trip is gone.');
     if (base) {
-      const now = Timestamp.now();
+      const now = stampAfter(current.get('updated_at'));
       const currentLegs = Array.isArray(current.get('legs')) ? (current.get('legs') as any[]) : [];
       const currentTitle = String(current.get('title') ?? x.title);
       const merged = {
@@ -528,87 +557,28 @@ function baseOf(value: unknown): { title: string; legs: any[] } | null {
   }
 }
 
-/** Fields of a stop that change together: a new place is a new city, country and pin. */
-const LEG_GROUPS = [
-  ['city', 'country', 'country_code', 'latitude', 'longitude'],
-  ['start_date', 'end_date'],
-  ['transport'],
-  ['notes'],
-] as const;
-
-function sameGroup(a: any, b: any, group: readonly string[]): boolean {
-  return group.every((k) => (a?.[k] ?? null) === (b?.[k] ?? null));
-}
-
-function sameOrder(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i]);
-}
-
-/**
- * `extra` woven into `primary`: each id of `extra` that `primary` lacks
- * goes right after the closest id before it in `extra` that is already
- * placed, or to the front.
- */
-function weave(primary: string[], extra: string[]): string[] {
-  const out = [...primary];
-  let front = 0;
-  extra.forEach((id, i) => {
-    if (out.includes(id)) return;
-    let at = -1;
-    for (let j = i - 1; j >= 0 && at < 0; j--) at = out.indexOf(extra[j]);
-    if (at < 0) out.splice(front++, 0, id);
-    else out.splice(at + 1, 0, id);
-  });
-  return out;
+/** The fields of a plan a phone sends, or sent as its base, checked for their shape only. */
+function planFields(p: Record<string, unknown>) {
+  return {
+    needed: p.needed !== false,
+    status: (ACCOMMODATION_STATUSES as readonly string[]).includes(p.status as string) ? (p.status as AccommodationStatus) : 'open',
+    check_in: str(p.check_in, 10) ?? '',
+    check_out: str(p.check_out, 10) ?? '',
+    requirements: (p.requirements && typeof p.requirements === 'object' ? p.requirements : {}) as AccommodationRequirements,
+    options: (Array.isArray(p.options) ? p.options.filter((o) => typeof o?.id === 'string').slice(0, 40) : []) as AccommodationOption[],
+    selected_option_id: str(p.selected_option_id, 64),
+    booking: (p.booking && typeof p.booking === 'object' ? p.booking : null) as AccommodationBooking | null,
+    notes: str(p.notes, 4000),
+  };
 }
 
 /**
- * Three-way merge of the stops: what the member changed against `base`,
- * applied to what the owner's trip holds now. Per stop and per group of
- * fields, so the member's edit of one stop leaves the owner's edit of
- * another (or of a different field of the same one) alone. A stop removed
- * on either side stays removed; a stop added on either side is kept. If the
- * member reordered, their order leads and the owner's new stops are woven
- * in; otherwise the owner's order leads. The dates are chained again
- * afterwards, as every edit on a phone does (lib/days.ts, chainDates).
+ * A member with the right: one stop's accommodation plan, the same way as the
+ * stops. With the version it was edited from (`base`) only what they changed
+ * goes into the owner's plan, place by place; app versions from before that
+ * send the whole plan, and an edit older than the owner's is refused as stale.
  */
-export function mergeLegs(base: any[], mine: any[], current: any[]): any[] {
-  const baseById = new Map(base.map((l) => [l.sync_id, l]));
-  const mineById = new Map(mine.map((l) => [l.sync_id, l]));
-  const currentById = new Map(current.map((l) => [l.sync_id, l]));
-  const result = new Map<string, any>();
-
-  for (const l of current) {
-    const was = baseById.get(l.sync_id);
-    const now = mineById.get(l.sync_id);
-    if (was && !now) continue; // the member removed it
-    if (!was || !now) {
-      result.set(l.sync_id, l);
-      continue;
-    }
-    const next = { ...l };
-    for (const group of LEG_GROUPS) {
-      if (!sameGroup(was, now, group)) for (const k of group) next[k] = now[k];
-    }
-    result.set(l.sync_id, next);
-  }
-  for (const l of mine) {
-    if (!baseById.has(l.sync_id) && !currentById.has(l.sync_id)) result.set(l.sync_id, l);
-  }
-
-  const common = (ids: string[]) => ids.filter((id) => baseById.has(id) && mineById.has(id));
-  const reordered = !sameOrder(common(base.map((l) => l.sync_id)), common(mine.map((l) => l.sync_id)));
-  const currentIds = current.map((l) => l.sync_id);
-  const mineIds = mine.map((l) => l.sync_id);
-  const order = (reordered ? weave(mineIds, currentIds) : weave(currentIds, mineIds)).filter((id) => result.has(id));
-
-  const legs = order.map((id) => result.get(id));
-  const dates = chainDates(legs);
-  return legs.map((l, i) => ({ ...l, ...dates[i], sort_order: i }));
-}
-
-/** A member with the right: one stop's accommodation plan, the same way. */
-export async function updateSharedStay(uid: string, data: { journeyId?: unknown; plan?: unknown }) {
+export async function updateSharedStay(uid: string, data: { journeyId?: unknown; plan?: unknown; base?: unknown }) {
   const journeyId = cleanId(data.journeyId);
   const x = await editableBy(uid, journeyId);
   const p = (data.plan ?? {}) as Record<string, unknown>;
@@ -617,25 +587,11 @@ export async function updateSharedStay(uid: string, data: { journeyId?: unknown;
   // now wins. Not an error, app versions in use take "not-found" as the whole
   // trip being gone and drop everything else they had to send.
   if (!(x.legs ?? []).some((l: any) => l?.sync_id === stopId)) return { ok: false, stale: true };
-  const checkIn = str(p.check_in, 10);
-  const checkOut = str(p.check_out, 10);
-  if (!checkIn || !checkOut || !YMD.test(checkIn) || !YMD.test(checkOut)) throw new HttpsError('invalid-argument', 'Dates?');
-  const plan = {
-    journey_id: journeyId,
-    stop_id: stopId,
-    needed: p.needed !== false,
-    status: (ACCOMMODATION_STATUSES as readonly string[]).includes(p.status as string) ? p.status : 'open',
-    check_in: checkIn,
-    check_out: checkOut,
-    requirements: p.requirements && typeof p.requirements === 'object' ? p.requirements : {},
-    options: Array.isArray(p.options) ? p.options.slice(0, 40) : [],
-    selected_option_id: str(p.selected_option_id, 64),
-    booking: p.booking && typeof p.booking === 'object' ? p.booking : null,
-    notes: str(p.notes, 4000),
-    deleted: p.deleted === true,
-  };
-  if (JSON.stringify(plan).length > 200_000) throw new HttpsError('invalid-argument', 'That plan is too big.');
-  const updatedAt = Timestamp.fromDate(stampOf(p.updated_at));
+  const sent = { journey_id: journeyId, stop_id: stopId, ...planFields(p), deleted: p.deleted === true };
+  if (!YMD.test(sent.check_in) || !YMD.test(sent.check_out)) throw new HttpsError('invalid-argument', 'Dates?');
+  if (JSON.stringify(sent).length > 200_000) throw new HttpsError('invalid-argument', 'That plan is too big.');
+  const base = data.base && typeof data.base === 'object' ? planFields(data.base as Record<string, unknown>) : null;
+  const sentAt = Timestamp.fromDate(stampOf(p.updated_at));
   const db = getFirestore();
   const own = db.doc(`users/${x.owner_uid}/accommodations/${stopId}`);
   const mirror = db.collection(SHARED).doc(journeyId);
@@ -644,11 +600,21 @@ export async function updateSharedStay(uid: string, data: { journeyId?: unknown;
     const current = await tx.get(own);
     const fresh = (await tx.get(mirror)).data() ?? {};
     const theirs = current.exists ? current.get('updated_at') : null;
-    if (theirs instanceof Timestamp && theirs.toMillis() >= updatedAt.toMillis()) return { ok: false, stale: true };
-    tx.set(own, { ...plan, updated_at: updatedAt, synced_at: FieldValue.serverTimestamp() });
+    let plan = sent;
+    let updatedAt = sentAt;
+    if (base) {
+      // Merged, so it is a version of its own, later than both it came from.
+      updatedAt = stampAfter(theirs);
+      if (current.exists && current.get('deleted') !== true && !sent.deleted) {
+        plan = { ...sent, ...mergePlan(base, planFields(sent), planFields(current.data()!)) };
+        if (plan.options.length > MAX_OPTIONS) throw new HttpsError('resource-exhausted', `At most ${MAX_OPTIONS} options per stop. Remove one first.`);
+      }
+    } else if (theirs instanceof Timestamp && theirs.toMillis() >= sentAt.toMillis()) return { ok: false, stale: true };
+    const stored = { ...plan, updated_at: updatedAt };
+    tx.set(own, { ...stored, synced_at: FieldValue.serverTimestamp() });
     const map = { ...((fresh.accommodations ?? {}) as Record<string, unknown>) };
     if (plan.deleted) delete map[stopId];
-    else map[stopId] = { ...plan, id: stopId, updated_at: updatedAt.toDate().toISOString() };
+    else map[stopId] = stayMirrorEntry(stopId, stored);
     tx.update(mirror, { accommodations: map });
     return { ok: true, stale: false };
   });
@@ -847,6 +813,13 @@ export async function updateSharedExpenseFor(uid: string, data: { journeyId?: un
     if (isNew && !deleted && Object.keys(map).length >= MAX_EXPENSES_PER_JOURNEY) {
       throw new HttpsError('resource-exhausted', `A trip can hold at most ${MAX_EXPENSES_PER_JOURNEY} expenses.`);
     }
+    // The photo of its receipt goes with it, or with the next one, whoever
+    // added it. The file follows its record (documentFiles.ts).
+    const receiptId = current.exists ? current.get('receipt_document_id') : null;
+    if (typeof receiptId === 'string' && ACTIVITY_ID.test(receiptId) && (deleted || record.receipt_document_id !== receiptId)) {
+      const receipt = await tx.get(mirror.collection('documents').doc(receiptId));
+      if (receipt.get('kind') === 'receipt') tx.delete(receipt.ref);
+    }
     tx.set(own, { ...record, updated_at: updatedAt, synced_at: FieldValue.serverTimestamp() });
     if (deleted) delete map[id];
     else map[id] = expenseMirrorEntry(id, { ...record, updated_at: updatedAt });
@@ -911,15 +884,18 @@ export async function refreshMirrorStay(uid: string, stopId: string, plan: Fireb
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(journeyId)) return;
   const db = getFirestore();
   const ref = db.collection(SHARED).doc(journeyId);
+  const own = db.doc(`users/${uid}/accommodations/${stopId}`);
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.get('owner_uid') !== uid) return;
+    // As it is now: events arrive in any order, and an old one must not win.
+    const now = (await tx.get(own)).data() ?? plan;
     const map = { ...((snap.get('accommodations') ?? {}) as Record<string, unknown>) };
-    if (plan.deleted === true) {
+    if (now.deleted === true) {
       if (!(stopId in map)) return;
       delete map[stopId];
     } else {
-      const entry = stayMirrorEntry(stopId, plan);
+      const entry = stayMirrorEntry(stopId, now);
       if (JSON.stringify(map[stopId]) === JSON.stringify(entry)) return;
       map[stopId] = entry;
     }
@@ -934,15 +910,18 @@ export async function refreshMirrorActivity(uid: string, activityId: string, act
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(journeyId)) return;
   const db = getFirestore();
   const ref = db.collection(SHARED).doc(journeyId);
+  const own = db.doc(`users/${uid}/activities/${activityId}`);
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.get('owner_uid') !== uid) return;
+    // As it is now: events arrive in any order, and an old one must not win.
+    const now = (await tx.get(own)).data() ?? activity;
     const map = { ...((snap.get('activities') ?? {}) as Record<string, unknown>) };
-    if (activity.deleted === true) {
+    if (now.deleted === true) {
       if (!(activityId in map)) return;
       delete map[activityId];
     } else {
-      const entry = activityMirrorEntry(activityId, activity);
+      const entry = activityMirrorEntry(activityId, now);
       if (JSON.stringify(map[activityId]) === JSON.stringify(entry)) return;
       map[activityId] = entry;
     }
@@ -966,15 +945,18 @@ export async function refreshMirrorExpense(uid: string, expenseId: string, expen
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(journeyId)) return;
   const db = getFirestore();
   const ref = db.collection(SHARED).doc(journeyId);
+  const own = db.doc(`users/${uid}/expenses/${expenseId}`);
   await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists || snap.get('owner_uid') !== uid) return;
+    // As it is now: events arrive in any order, and an old one must not win.
+    const now = (await tx.get(own)).data() ?? expense;
     const map = { ...((snap.get('expenses') ?? {}) as Record<string, unknown>) };
-    if (expense.deleted === true) {
+    if (now.deleted === true) {
       if (!(expenseId in map)) return;
       delete map[expenseId];
     } else {
-      const entry = expenseMirrorEntry(expenseId, expense);
+      const entry = expenseMirrorEntry(expenseId, now);
       if (JSON.stringify(map[expenseId]) === JSON.stringify(entry)) return;
       map[expenseId] = entry;
     }
@@ -997,7 +979,9 @@ export async function unshare(uid: string, data: { journeyId?: unknown }) {
   if (typeof code === 'string') await db.collection(INVITES).doc(code).delete();
   // Trips shared before the claim existed get it now, while the owner is
   // still known: after this the mirror is gone.
-  await db.collection(SHARED_OWNERS).doc(journeyId).set({ owner_uid: uid, created_at: Timestamp.now() });
+  await db.collection(SHARED_OWNERS).doc(journeyId).set({ owner_uid: uid, created_at: Timestamp.now() }, { merge: true });
+  const x = shared.data() as SharedDoc;
+  for (const member of x.member_uids ?? []) await keepRow(journeyId, x, member);
   await purgeShared(journeyId, uid);
   logger.info('journey unshared', { uid, journeyId });
   return { ok: true };

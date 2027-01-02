@@ -28,6 +28,7 @@ import {
   type ActivityFields,
 } from '../../lib/activityModel';
 import { ApiError, send, type Caller } from './api';
+import { stampAfter } from './stamp';
 
 // ─── Storage ─────────────────────────────────────────────────────────────────
 
@@ -90,7 +91,7 @@ async function store(uid: string, id: string, journeyId: string, stopId: string 
     stop_id: stopId,
     ...fields,
     sort_order: sortOrder,
-    updated_at: Timestamp.now(),
+    updated_at: stampAfter((await ref.get()).get('updated_at')),
     synced_at: FieldValue.serverTimestamp(),
     deleted: false,
   });
@@ -144,7 +145,7 @@ export async function tombstoneActivitiesForJourney(uid: string, journeyId: stri
   const snap = await getFirestore().collection(`users/${uid}/activities`).where('journey_id', '==', journeyId).get();
   for (const d of snap.docs) {
     if (d.get('deleted') === true) continue;
-    await d.ref.update({ deleted: true, updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+    await d.ref.update({ deleted: true, updated_at: stampAfter(d.get('updated_at')), synced_at: FieldValue.serverTimestamp() });
   }
 }
 
@@ -227,7 +228,7 @@ async function route(caller: Caller, req: Request, res: Response, journeyId: str
       return;
     }
     if (req.method === 'DELETE') {
-      await ref.update({ deleted: true, updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      await ref.update({ deleted: true, updated_at: stampAfter((await ref.get()).get('updated_at')), synced_at: FieldValue.serverTimestamp() });
       send(res, 200, { ok: true });
       return;
     }

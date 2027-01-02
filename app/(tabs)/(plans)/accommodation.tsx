@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, LayoutAnimation, Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { PlaceMap } from '../../../components/activities/PlaceMap';
@@ -11,24 +11,26 @@ import { MissingRoute } from '../../../components/MissingRoute';
 import { PillRow } from '../../../components/PillRow';
 import { PosterCard } from '../../../components/PosterCard';
 import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard, SectionControl, SectionHead, SlotCard, StatusChip } from '../../../components/SheetRows';
-import { StayPicture, StayPoster } from '../../../components/StayPoster';
-import { StaysMap } from '../../../components/StaysMap';
+import { BookedPoster, StayPicture, StayPoster } from '../../../components/StayPoster';
+import { StaysMap, TripStaysMap } from '../../../components/StaysMap';
 import { mapsUrl, nightsText, placeLine } from '../../../components/stayText';
+import type { BubbleIcon } from '../../../components/TimelineBubbles';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { useLinkPictures } from '../../../hooks/useLinkPictures';
+import { useTrip } from '../../../hooks/useTrip';
 import { defaultStay, formatMoney, primaryOption, staysMatchStop, updatePlan, type AccommodationOption, type AccommodationPlan } from '../../../lib/accommodationModel';
 import { changeAccommodation } from '../../../lib/accommodations';
 import { askGeocoder, isJustTheCity } from '../../../lib/activityPlaces';
 import { amountText } from '../../../lib/amounts';
-import { getJourneyWithLegs, type JourneyLeg, type JourneyWithLegs } from '../../../lib/database';
+import type { JourneyLeg } from '../../../lib/database';
 import { formatDayRange, toYmd } from '../../../lib/days';
 import { errorText } from '../../../lib/i18n/errorText';
 import { listingIdOf } from '../../../lib/stayFinder';
 import { useHunt } from '../../../lib/stayFinderStore';
-import { exactAddress, hasDetails, isBooked, openingStop, orderPlaces, unbook, withPictures, withSeen } from '../../../lib/stayPlan';
+import { exactAddress, hasDetails, isBooked, openingStop, orderPlaces, shownPlaces, stopToFill, tripStays, unbook, withPictures, withSeen, type StopStay } from '../../../lib/stayPlan';
 import { showToast } from '../../../lib/toast';
 import type { RoutePoint } from '../../../lib/tripPhase';
 
@@ -42,11 +44,15 @@ type Params = {
   readOnly?: string;
 };
 
+/** The first pill, in place of a stop's sync id. */
+const ALL = 'all';
+
 /**
- * Where to stay on a trip, built like the things to do: a pill per stop and
- * below it one of three things, never a mix. Nothing yet: the two ways to
- * find a place. Places saved: where they are and what they look like, each with
- * its price. Booked: the page is the bed itself, with what one needs at the door.
+ * Where to stay on a trip, built like the things to do. "All" comes first and
+ * says for every stop what there is. A stop's own pill shows one of three
+ * things, never a mix. Nothing yet: the two ways to find a place. Places saved:
+ * where they are and what they look like, each with its price. Booked: the page
+ * is the bed itself, with what one needs at the door.
  *
  * Everything here is planning. Nothing on this page writes to the timeline;
  * a booked place becomes a stay only when the phone is there.
@@ -56,47 +62,62 @@ export default function StaysScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<Params>();
   const journeyId = Number(params.journeyId);
-  const readOnly = params.readOnly === '1';
-  const [journey, setJourney] = useState<JourneyWithLegs | null | undefined>(undefined);
-  const loadJourney = useCallback(() => {
-    if (journeyId) getJourneyWithLegs(journeyId).then(setJourney);
-  }, [journeyId]);
-  useFocusEffect(loadJourney);
+  const { journey, readOnly } = useTrip(journeyId, params.readOnly);
   const { plans, loaded, refresh } = useJourneyAccommodations(journeyId);
 
   const legs = useMemo(() => (journey?.legs ?? []).filter((l) => l.sync_id), [journey]);
+  const today = toYmd(new Date());
+  const stays = useMemo(() => tripStays(legs, plans, today), [legs, plans, today]);
+  // With a single stop to look at, "All" would say the same twice.
+  const overview = stays.length > 1;
   const [picked, setPicked] = useState<string | null>(params.stopSyncId ?? null);
   useEffect(() => { if (params.stopSyncId) setPicked(params.stopSyncId); }, [params.stopSyncId]);
   // Chosen once: a place booked here must not move the page on to the next stop.
+  // Without "All" it opens on the one stop that has something, also when that is over.
   const ready = journey !== undefined && loaded;
-  if (ready && legs.length && !legs.some((l) => l.sync_id === picked)) setPicked(openingStop(legs, plans, toYmd(new Date()))!.sync_id);
-  const leg = legs.find((l) => l.sync_id === picked) ?? null;
+  if (ready && legs.length && !(picked === ALL ? overview : legs.some((l) => l.sync_id === picked))) {
+    setPicked(overview ? ALL : (stays[0]?.stop ?? openingStop(legs, plans, today)!).sync_id);
+  }
+  const all = picked === ALL;
+  /** The stop on the page; under "All" the one a new place most likely is for. */
+  const leg = all ? stopToFill(legs, plans, today) : legs.find((l) => l.sync_id === picked) ?? null;
   const plan = leg ? plans.get(leg.sync_id!) ?? null : null;
+
+  const scroll = useRef<ScrollView>(null);
+  /** From a card further down to the page of its stop, which starts at the top. */
+  const openStop = (id: string) => {
+    scroll.current?.scrollTo({ y: 0, animated: false });
+    setPicked(id);
+  };
 
   if (!params.journeySyncId || !journeyId || journey === null) return <MissingRoute title={t('stays.title')} message={t('documents.tripGone')} />;
   if (!ready || !leg) return <Stack.Screen options={{ title: t('stays.title') }} />;
 
-  const booked = !!plan && isBooked(plan);
-  const empty = !booked && !plan?.options.length;
+  const empty = all ? stays.every((s) => s.kind === 'open') : !(plan && isBooked(plan)) && !plan?.options.length;
   // What the sheets and the search need to know of the stop.
-  const stop = { stopSyncId: leg.sync_id!, journeySyncId: params.journeySyncId, city: leg.city, country: leg.country, countryCode: leg.country_code, start: leg.start_date, end: leg.end_date };
-  const go = (screen: string, extra: Record<string, string> = {}) => {
+  const goFrom = (from: JourneyLeg): Go => (screen, extra) => {
+    const stop = { stopSyncId: from.sync_id!, journeySyncId: params.journeySyncId, city: from.city, country: from.country, countryCode: from.country_code, start: from.start_date, end: from.end_date };
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     router.push({ pathname: `/(tabs)/(plans)/${screen}`, params: { ...stop, ...extra, ...(readOnly && { readOnly: '1' }) } } as any);
   };
+  const go = goFrom(leg);
+  /** Seen from the whole trip the form also asks which stop it is for. */
+  const addByHand = () => go('stay-option-edit', all ? { journeyId: String(journeyId) } : {});
+  const owner = journey.shared_owner_name ?? null;
 
   return (
     <>
       <Stack.Screen
         options={{
           title: t('stays.title'),
-          headerRight: readOnly || booked || (empty && plan?.needed === false)
+          headerRight: readOnly
             ? undefined
-            : () => <AddPlace stopSyncId={leg.sync_id!} go={go} />,
+            : () => <AddPlace stopSyncId={leg.sync_id!} city={all ? leg.city : null} onSearch={() => go('stay-search')} onManual={addByHand} />,
         }}
       />
       {/* One list for every state, as on the things to do: the pills stay where they were scrolled to. */}
       <ScrollView
+        ref={scroll}
         contentInsetAdjustmentBehavior={empty ? 'never' : 'automatic'}
         alwaysBounceVertical={!empty}
         contentContainerStyle={[styles.content, empty && styles.contentEmpty]}
@@ -104,21 +125,41 @@ export default function StaysScreen() {
         {legs.length > 1 && (
           <View>
             <PillRow
-              options={legs.map((l) => {
-                const its = plans.get(l.sync_id!);
-                return {
-                  key: l.sync_id!,
-                  label: l.city,
-                  leading: <Flag code={l.country_code} size={18} />,
-                  icon: its && isBooked(its) ? 'checkmark-circle' as const : undefined,
-                  active: l === leg,
-                  onPress: () => setPicked(l.sync_id!),
-                };
-              })}
+              options={[
+                ...(overview ? [{ key: ALL, label: t('documents.all'), active: all, onPress: () => setPicked(ALL) }] : []),
+                ...legs.map((l) => {
+                  const its = plans.get(l.sync_id!);
+                  return {
+                    key: l.sync_id!,
+                    label: l.city,
+                    leading: <Flag code={l.country_code} size={18} />,
+                    ...(its && isBooked(its) && { icon: 'checkmark-circle' as const, accessibilityLabel: `${l.city}, ${t('stays.booked')}` }),
+                    active: !all && l === leg,
+                    onPress: () => setPicked(l.sync_id!),
+                  };
+                }),
+              ]}
             />
           </View>
         )}
-        <StopStay key={leg.sync_id!} leg={leg} plan={plan} journeySyncId={params.journeySyncId} readOnly={readOnly} owner={journey.shared_owner_name ?? null} go={go} onChanged={refresh} />
+        {!all ? (
+          <StopPage key={leg.sync_id!} leg={leg} plan={plan} journeySyncId={params.journeySyncId} readOnly={readOnly} owner={owner} go={go} onChanged={refresh} />
+        ) : empty ? (
+          <View style={styles.emptyWrap}>
+            <NothingYet leg={leg} readOnly={readOnly} owner={owner} onSearch={() => go('stay-search')} onManual={addByHand} />
+          </View>
+        ) : (
+          <TripPage
+            title={journey.title}
+            // On a friend's trip nothing can be done about a missing bed.
+            stays={readOnly ? stays.filter((s) => s.kind !== 'open') : stays}
+            journeySyncId={params.journeySyncId}
+            readOnly={readOnly}
+            goFrom={goFrom}
+            onStop={openStop}
+            onChanged={refresh}
+          />
+        )}
       </ScrollView>
     </>
   );
@@ -129,18 +170,27 @@ const MARGIN = 16;
 
 type Go = (screen: string, extra?: Record<string, string>) => void;
 
+/** How many places the search has come across for a stop. */
+const useSeenCount = (stopSyncId: string) => Object.keys(useHunt(stopSyncId)?.places ?? {}).length;
+
 /** The plus: the same two ways in as the empty page has, and as a menu like the one on the things to do. */
-function AddPlace({ stopSyncId, go }: { stopSyncId: string; go: Go }) {
+function AddPlace({ stopSyncId, city, onSearch, onManual }: {
+  stopSyncId: string;
+  /** Said where the page itself does not tell which stop is searched for. */
+  city: string | null;
+  onSearch: () => void;
+  onManual: () => void;
+}) {
   const { t } = useTranslation();
-  const seen = Object.keys(useHunt(stopSyncId)?.places ?? {}).length;
+  const seen = useSeenCount(stopSyncId);
   return (
     <Dropdown
       right
       options={[
-        { id: 'stay-search', label: t('stays.search'), subtitle: seen ? t('finder.seenBefore', { count: seen }) : undefined, icon: 'magnifyingglass' },
-        { id: 'stay-option-edit', label: t('stays.addManually'), icon: 'square.and.pencil' },
+        { id: 'search', label: t('stays.search'), subtitle: [city, seen ? t('finder.seenBefore', { count: seen }) : null].filter(Boolean).join(' · ') || undefined, icon: 'magnifyingglass' },
+        { id: 'manual', label: t('stays.addManually'), icon: 'square.and.pencil' },
       ]}
-      onPick={(screen) => go(screen)}
+      onPick={(id) => (id === 'search' ? onSearch() : onManual())}
     >
       <View hitSlop={12} accessibilityRole="button" accessibilityLabel={t('stays.add')}>
         <Ionicons name="add" size={26} color={Colors.text} />
@@ -149,21 +199,39 @@ function AddPlace({ stopSyncId, go }: { stopSyncId: string; go: Go }) {
   );
 }
 
-/** What there is for one stop. */
-function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChanged }: { leg: JourneyLeg; plan: AccommodationPlan | null; journeySyncId: string; readOnly: boolean; owner: string | null; go: Go; onChanged: () => Promise<void> }) {
-  const { t } = useTranslation();
-  const width = useWindowDimensions().width - 2 * MARGIN;
-  const hunt = useHunt(leg.sync_id!);
-  const stop = { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date };
+const EMPTY_ICONS: [BubbleIcon, BubbleIcon, BubbleIcon] = [{ name: 'key', color: '#A6B4C2' }, { name: 'bed', color: '#4DC1FF' }, { name: 'search', color: '#A6B4C2' }];
 
-  // Filed before the search knew its picture: shown at once, and kept for the other devices and friends.
+/** A trip without a single place: the two ways in, for the stop that comes first. */
+function NothingYet({ leg, readOnly, owner, onSearch, onManual }: { leg: JourneyLeg; readOnly: boolean; owner: string | null; onSearch: () => void; onManual: () => void }) {
+  const { t } = useTranslation();
+  const seen = useSeenCount(leg.sync_id!);
+  return (
+    <EmptyState
+      icons={EMPTY_ICONS}
+      title={t('stays.nothingYet')}
+      subtitle={readOnly ? t('stays.friendNothing', { owner: owner ?? t('activities.yourFriend') }) : t('stays.nothingYetSub', { city: leg.city })}
+      primary={readOnly ? undefined : { label: t(seen ? 'stays.searchAgain' : 'stays.search'), icon: 'search', onPress: onSearch }}
+      secondary={readOnly ? undefined : { label: t('stays.addManually'), icon: 'add-circle-outline', onPress: onManual }}
+    />
+  );
+}
+
+/**
+ * A stop's plan as filed, filled up with the pictures and points that the
+ * search or a link's own page has brought since: shown at once, and kept for
+ * the other devices and friends.
+ */
+function useFilledPlan(leg: JourneyLeg, filed: AccommodationPlan | null, journeySyncId: string, readOnly: boolean, onChanged: () => Promise<void>) {
+  const hunt = useHunt(leg.sync_id!);
+  const keep = (what: (p: AccommodationPlan) => AccommodationPlan) =>
+    changeAccommodation(journeySyncId, { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date }, what)
+      .then(onChanged)
+      .catch((error) => console.error('Failed to keep the pictures:', error));
+
   const plan = filed && hunt && !readOnly ? withSeen(filed, hunt.places) : filed;
   const more = plan !== filed;
   useEffect(() => {
-    if (!more || !hunt) return;
-    changeAccommodation(journeySyncId, { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date }, (p) => withSeen(p, hunt.places))
-      .then(onChanged)
-      .catch((error) => console.error('Failed to keep the pictures:', error));
+    if (more && hunt) keep((p) => withSeen(p, hunt.places));
     // Once per gap, not on every place the search takes in.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [more]);
@@ -176,16 +244,127 @@ function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChan
   });
   const news = JSON.stringify(found);
   useEffect(() => {
-    if (news === '[]') return;
-    changeAccommodation(journeySyncId, { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date }, (p) => withPictures(p, JSON.parse(news)))
-      .then(onChanged)
-      .catch((error) => console.error('Failed to keep the pictures:', error));
+    if (news !== '[]') keep((p) => withPictures(p, JSON.parse(news)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [news]);
 
-  const street = useStreets([plan?.booking?.address, ...(plan?.options ?? []).map((o) => exactAddress(null, o))], leg);
-  const pointOf = (o: AccommodationOption): RoutePoint | null =>
-    o.latitude !== null && o.longitude !== null ? { latitude: o.latitude, longitude: o.longitude } : street(exactAddress(null, o));
+  return { plan, photoOf, seen: Object.keys(hunt?.places ?? {}).length };
+}
+
+/** The saved places, a card each. */
+function SavedPosters({ places, plan, city, width, photoOf, pointOf, onOpen }: {
+  places: AccommodationOption[];
+  plan: AccommodationPlan;
+  city: string;
+  width: number;
+  photoOf: (place: AccommodationOption) => string | null | undefined;
+  pointOf: (place: AccommodationOption) => RoutePoint | null;
+  onOpen: (place: AccommodationOption) => void;
+}) {
+  const { t } = useTranslation();
+  return places.map((o) => (
+    <StayPoster
+      key={o.id}
+      place={o}
+      photo={photoOf(o)}
+      city={city}
+      point={pointOf(o)}
+      width={width}
+      chip={
+        plan.booking?.option_id === o.id
+          ? { label: t('stays.cancelled'), muted: true }
+          : plan.selected_option_id === o.id ? { label: t('stays.favourite'), icon: 'star' } : undefined
+      }
+      onPress={() => onOpen(o)}
+    />
+  ));
+}
+
+/** What the sheet of a place is told: which one, and where it is. */
+const placeParams = (o: AccommodationOption, point: RoutePoint | null) => ({ optionId: o.id, ...(point && { lat: String(point.latitude), lng: String(point.longitude) }) });
+
+// ─── All stops ───────────────────────────────────────────────────────────────
+
+/** The whole trip: where its places are, then what there is for each stop. */
+function TripPage({ title, stays, journeySyncId, readOnly, goFrom, onStop, onChanged }: {
+  title: string;
+  stays: StopStay<JourneyLeg>[];
+  journeySyncId: string;
+  readOnly: boolean;
+  goFrom: (leg: JourneyLeg) => Go;
+  onStop: (stopSyncId: string) => void;
+  onChanged: () => Promise<void>;
+}) {
+  const shown = stays.flatMap(({ stop, plan }) => (plan ? [{ leg: stop, plan, places: shownPlaces(plan) }] : []));
+  const points = usePoints(shown);
+  const placed = shown.flatMap(({ leg, plan, places }) =>
+    (isBooked(plan) ? [points.ofBed(leg, plan, places[0] ?? null)] : places.map((o) => points.ofPlace(leg, o))).filter((p) => p !== null));
+  const stops = stays.flatMap(({ stop: { latitude, longitude } }) => (latitude !== null && longitude !== null ? [{ latitude, longitude }] : []));
+  return (
+    <>
+      <TripStaysMap places={placed} stops={stops} name={title} />
+      {stays.map((stay) => (
+        <StopGroup key={stay.stop.sync_id!} stay={stay} points={points} journeySyncId={journeySyncId} readOnly={readOnly} go={goFrom(stay.stop)} onStop={() => onStop(stay.stop.sync_id!)} onChanged={onChanged} />
+      ))}
+    </>
+  );
+}
+
+/** One stop among all: its bed, or what is saved for it, or that there is nothing yet. */
+function StopGroup({ stay: { stop: leg, plan: filed, kind }, points, journeySyncId, readOnly, go, onStop, onChanged }: {
+  stay: StopStay<JourneyLeg>;
+  points: Points;
+  journeySyncId: string;
+  readOnly: boolean;
+  go: Go;
+  /** To the stop's own pill. */
+  onStop: () => void;
+  onChanged: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const width = useWindowDimensions().width - 2 * MARGIN;
+  const { plan, photoOf, seen } = useFilledPlan(leg, filed, journeySyncId, readOnly, onChanged);
+  const places = plan ? shownPlaces(plan) : [];
+  // Saved next to a booked one: on the stop's page, and not gone without a word.
+  const others = plan && kind === 'booked' ? plan.options.length - places.length : 0;
+  const pointOf = (o: AccommodationOption) => points.ofPlace(leg, o);
+  const bed = places[0] ?? null;
+  return (
+    <View style={styles.posters}>
+      <SectionHead
+        title={leg.city}
+        leading={<Flag code={leg.country_code} size={18} />}
+        meta={formatDayRange(leg.start_date, leg.end_date)}
+        right={others > 0 ? <SectionControl label={t('stays.saved', { count: others })} onPress={() => { Haptics.selectionAsync(); onStop(); }} /> : undefined}
+      />
+      {!plan || kind === 'open' ? (
+        <SlotCard icon="bed-outline" title={t('stays.nothingYet')} sub={seen ? t('stays.emptySeen', { count: seen }) : t('stopInfo.searchOrAdd')} onPress={onStop} />
+      ) : kind === 'booked' ? (
+        <BookedPoster
+          name={bed?.name ?? null}
+          photo={bed && photoOf(bed)}
+          where={exactAddress(plan.booking, bed) ?? bed?.address ?? nightsText(plan.check_in, plan.check_out, t)}
+          point={points.ofBed(leg, plan, bed)}
+          width={width}
+          onPress={() => { Haptics.selectionAsync(); onStop(); }}
+        />
+      ) : (
+        <SavedPosters places={places} plan={plan} city={leg.city} width={width} photoOf={photoOf} pointOf={pointOf} onOpen={(o) => go('stay-option', placeParams(o, pointOf(o)))} />
+      )}
+    </View>
+  );
+}
+
+// ─── One stop ────────────────────────────────────────────────────────────────
+
+/** What there is for one stop. */
+function StopPage({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChanged }: { leg: JourneyLeg; plan: AccommodationPlan | null; journeySyncId: string; readOnly: boolean; owner: string | null; go: Go; onChanged: () => Promise<void> }) {
+  const { t } = useTranslation();
+  const width = useWindowDimensions().width - 2 * MARGIN;
+  const stop = { sync_id: leg.sync_id!, start_date: leg.start_date, end_date: leg.end_date };
+  const { plan, photoOf, seen } = useFilledPlan(leg, filed, journeySyncId, readOnly, onChanged);
+  const points = usePoints(plan ? [{ leg, plan, places: plan.options }] : []);
+  const pointOf = (o: AccommodationOption) => points.ofPlace(leg, o);
 
   const change = async (what: (p: AccommodationPlan) => AccommodationPlan, toast?: string) => {
     try {
@@ -200,25 +379,24 @@ function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChan
   const stay = defaultStay(stop);
   const dates = !plan || staysMatchStop(plan, stop) ? null : (
     <Text style={styles.note}>
-      {t('stays.stopRuns', { range: formatDayRange(leg.start_date, leg.end_date), nights: nightsText(stay.check_in, stay.check_out, t) })}
+      {t('stays.stopRuns', { range: formatDayRange(leg.start_date, leg.end_date) })}
       {!readOnly && <Text style={styles.noteLink} onPress={() => change((p) => updatePlan(p, stay), t('stays.datesUpdated'))}>{` ${t('stays.matchDates')}`}</Text>}
     </Text>
   );
 
-  const seen = Object.keys(hunt?.places ?? {}).length;
   if (!plan || (!isBooked(plan) && !plan.options.length)) {
     const notNeeded = plan?.needed === false;
     return (
       <View style={styles.emptyWrap}>
         {!notNeeded && dates && <View style={styles.emptyNote}>{dates}</View>}
         <EmptyState
-          icons={[{ name: 'key', color: '#A6B4C2' }, { name: 'bed', color: '#4DC1FF' }, { name: 'search', color: '#A6B4C2' }]}
+          icons={EMPTY_ICONS}
           title={notNeeded ? t('stays.noneNeededTitle') : t('stays.emptyTitle', { city: leg.city })}
           subtitle={
             notNeeded
               ? t('stays.noneNeededSub')
               : readOnly
-                ? t('activities.friendNothing', { owner: owner ?? t('activities.yourFriend') })
+                ? t('stays.friendNothing', { owner: owner ?? t('activities.yourFriend') })
                 : seen ? t('stays.emptySeen', { count: seen }) : t('stays.emptySub')
           }
           primary={
@@ -237,10 +415,7 @@ function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChan
   const booked = isBooked(plan);
   const place = primaryOption(plan);
   const places = orderPlaces(plan.options.filter((o) => !booked || o.id !== place?.id), plan.selected_option_id);
-  const open = (o: AccommodationOption) => {
-    const point = pointOf(o);
-    go('stay-option', { optionId: o.id, ...(point && { lat: String(point.latitude), lng: String(point.longitude) }) });
-  };
+  const open = (o: AccommodationOption) => go('stay-option', placeParams(o, pointOf(o)));
 
   const notes = plan.notes ? (
     <View style={styles.list}>
@@ -252,7 +427,7 @@ function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChan
   if (booked) {
     const others = places.map((o) => <LinkCard key={o.id} icon="bed-outline" image={photoOf(o)} title={o.name} sub={placeLine(o, t) || o.address || undefined} onPress={() => open(o)} />);
     const address = exactAddress(plan.booking, place);
-    return <Bed leg={leg} plan={plan} place={place} photo={place && photoOf(place)} address={address} point={street(address) ?? (place && pointOf(place))} width={width} others={others} dates={dates} notes={notes} readOnly={readOnly} go={go} change={change} />;
+    return <Bed leg={leg} plan={plan} place={place} photo={place && photoOf(place)} address={address} point={points.ofBed(leg, plan, place)} width={width} others={others} dates={dates} notes={notes} readOnly={readOnly} go={go} change={change} />;
   }
 
   const pins = places.flatMap((o) => {
@@ -266,54 +441,48 @@ function StopStay({ leg, plan: filed, journeySyncId, readOnly, owner, go, onChan
         city={leg.latitude !== null && leg.longitude !== null ? { latitude: leg.latitude, longitude: leg.longitude } : null}
         countryCode={leg.country_code}
         name={leg.city}
-        line={`${formatDayRange(leg.start_date, leg.end_date)} · ${nightsText(stay.check_in, stay.check_out, t)}`}
+        // From the day one comes to the day one leaves: the last day of the stop is a night short of that.
+        line={`${formatDayRange(plan.check_in, plan.check_out)} · ${nightsText(plan.check_in, plan.check_out, t)}`}
         width={width}
         onPress={open}
       />
       {dates}
       <View style={styles.posters}>
         <SectionHead title={t('stays.saved', { count: places.length })} />
-        {places.map((o) => (
-          <StayPoster
-            key={o.id}
-            place={o}
-            photo={photoOf(o)}
-            city={leg.city}
-            point={pointOf(o)}
-            width={width}
-            lead={
-              plan.booking?.option_id === o.id
-                ? <StatusChip label={t('stays.cancelled')} muted />
-                : plan.selected_option_id === o.id ? <StatusChip label={t('stays.favourite')} icon="star" /> : undefined
-            }
-            onPress={() => open(o)}
-          />
-        ))}
+        <SavedPosters places={places} plan={plan} city={leg.city} width={width} photoOf={photoOf} pointOf={pointOf} onOpen={open} />
       </View>
       {notes}
     </>
   );
 }
 
-// ─── Booked ──────────────────────────────────────────────────────────────────
+// ─── Where the places are ────────────────────────────────────────────────────
 
 /** Answers kept for the session: the geocoder is rate-limited and an address does not move. */
 const streets = new Map<string, RoutePoint | null>();
+const streetKey = (address: string, leg: JourneyLeg) => `${address}|${leg.city}`;
 
-/** Looks up the points of addresses; null while one is not known. The middle of the city means the street was not found. */
-function useStreets(addresses: (string | null | undefined)[], leg: JourneyLeg): (address: string | null) => RoutePoint | null {
-  const { city, country, country_code: code } = leg;
-  const keyOf = (address: string) => `${address}|${city}`;
+interface Points {
+  ofPlace: (leg: JourneyLeg, place: AccommodationOption) => RoutePoint | null;
+  /** The address of the booking is the door, a place's own point may be the district. */
+  ofBed: (leg: JourneyLeg, plan: AccommodationPlan, place: AccommodationOption | null) => RoutePoint | null;
+}
+
+/** The points of places, looked up by their address where they have none; null while one is not known. The middle of the city means the street was not found. */
+function usePoints(stops: { leg: JourneyLeg; plan: AccommodationPlan; places: AccommodationOption[] }[]): Points {
   const [, redraw] = useState(0);
-  const missing = JSON.stringify(addresses.filter((a) => a && !streets.has(keyOf(a))));
+  const missing = JSON.stringify(stops.flatMap(({ leg, plan, places }) =>
+    [plan.booking?.address, ...places.map((o) => (o.latitude === null || o.longitude === null ? exactAddress(null, o) : null))]
+      .filter((address) => !!address && !streets.has(streetKey(address, leg)))
+      .map((address) => ({ key: streetKey(address!, leg), address, city: leg.city, country: leg.country, code: leg.country_code }))));
   useEffect(() => {
     let cancelled = false;
     (async () => {
       // One after the other: the geocoder turns a burst away.
-      for (const address of JSON.parse(missing) as string[]) {
+      for (const { key, address, city, country, code } of JSON.parse(missing)) {
         try {
           const point = await askGeocoder(`${address}, ${city}, ${country}`);
-          streets.set(`${address}|${city}`, point && !(await isJustTheCity(point, city, country, code)) ? point : null);
+          streets.set(key, point && !(await isJustTheCity(point, city, country, code)) ? point : null);
         } catch {
           // No connection: not remembered, the next look asks again.
         }
@@ -322,9 +491,15 @@ function useStreets(addresses: (string | null | undefined)[], leg: JourneyLeg): 
       if (missing !== '[]') redraw((n) => n + 1);
     })();
     return () => { cancelled = true; };
-  }, [missing, city, country, code]);
-  return (address) => (address ? streets.get(keyOf(address)) ?? null : null);
+  }, [missing]);
+
+  const street = (leg: JourneyLeg, address: string | null) => (address ? streets.get(streetKey(address, leg)) ?? null : null);
+  const ofPlace: Points['ofPlace'] = (leg, o) =>
+    o.latitude !== null && o.longitude !== null ? { latitude: o.latitude, longitude: o.longitude } : street(leg, exactAddress(null, o));
+  return { ofPlace, ofBed: (leg, plan, place) => street(leg, exactAddress(plan.booking, place)) ?? (place && ofPlace(leg, place)) };
 }
+
+// ─── Booked ──────────────────────────────────────────────────────────────────
 
 /** Too long for a column on the right. */
 const long = (text: string) => text.length > 32 || text.includes('\n');
@@ -349,6 +524,12 @@ function Bed({ plan, place, photo, address, point, width, leg, others, dates, no
 }) {
   const { t } = useTranslation();
   const [othersOpen, setOthersOpen] = useState(false);
+  // One that was just added is there to be seen, not behind the fold.
+  const [known, setKnown] = useState(others.length);
+  if (known !== others.length) {
+    setKnown(others.length);
+    if (others.length > known) setOthersOpen(true);
+  }
   const b = plan.booking;
   const where = address ?? place?.address ?? null;
   const edit = () => go('stay-option-edit', { booked: '1', ...(place && { optionId: place.id }) });
@@ -391,6 +572,7 @@ function Bed({ plan, place, photo, address, point, width, leg, others, dates, no
         <PosterCard
           countries={[leg.country_code]}
           lead={<StatusChip label={t('stays.booked')} icon="checkmark" />}
+          said={t('stays.booked')}
           title={place?.name ?? t('stays.bookedPlace')}
           titleLines={2}
           meta={where ?? leg.city}

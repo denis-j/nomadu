@@ -48,3 +48,16 @@ export function consumePendingActivities(): PendingActivities | null {
   pendingActivities = null;
   return v;
 }
+
+/** And for the receipt behind an expense: the expenses page opens the document (its local id) once the sheet is gone. */
+let pendingDocument: number | null = null;
+
+export function setPendingDocument(id: number | null): void {
+  pendingDocument = id;
+}
+
+export function consumePendingDocument(): number | null {
+  const v = pendingDocument;
+  pendingDocument = null;
+  return v;
+}

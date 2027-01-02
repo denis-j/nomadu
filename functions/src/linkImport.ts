@@ -4,9 +4,12 @@
  *
  * The post is read the way a link preview reads it: TikTok and YouTube
  * through their public oEmbed endpoints, everything else (Instagram
- * included) by fetching the page and reading its Open Graph tags. Only the
- * text and the thumbnail are used; no video is ever downloaded. Gemini then
- * picks out the concrete places and sorts them into the trip's stops.
+ * included) by fetching the page and reading its Open Graph tags. Where
+ * those leave the text out (a TikTok's caption, all but the first 70
+ * characters of a YouTube description) it is taken from the page itself.
+ * Only the text and the thumbnail are used; no video is ever downloaded.
+ * Gemini then picks out the concrete places and sorts them into the trip's
+ * stops.
  *
  * Fetching a URL a user typed is how a server gets tricked into calling
  * its own metadata service or something on the internal network, so every
@@ -36,13 +39,18 @@ import { consumeQuota } from './rateLimit';
 const TIMEOUT_MS = 8_000;
 const MAX_HOPS = 5;
 const MAX_HTML_BYTES = 1_500_000;
+/** A YouTube page carries the full description only after its first 1.3 MB. */
+const MAX_YOUTUBE_BYTES = 3_000_000;
 const MAX_JSON_BYTES = 256_000;
 const MAX_IMAGE_BYTES = 5_000_000;
 const MAX_CAPTION = 4000;
+const MAX_HEADINGS = 3000;
 const MAX_STOPS = 80;
 const MAX_ACTIVITIES = 10;
 /** What link previews send; Instagram and most sites answer it with their Open Graph tags. */
 const USER_AGENT = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+/** For pages that turn a preview away, or tell it less than they show everyone else. */
+const NEUTRAL_AGENT = 'Mozilla/5.0 (compatible; LinkPreview/1.0)';
 /** Kinds of picture Gemini reads. */
 const GEMINI_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
 
@@ -208,6 +216,7 @@ interface FetchOptions {
   /** Keep the first maxBytes of a longer body (an HTML head is all we need) instead of failing. */
   truncate?: boolean;
   accept?: string;
+  userAgent?: string;
 }
 
 function decoded(res: IncomingMessage): Readable {
@@ -226,7 +235,7 @@ function fetchOnce(url: URL, options: FetchOptions, deadline: number): Promise<{
       method: 'GET',
       lookup: safeLookup,
       headers: {
-        'User-Agent': USER_AGENT,
+        'User-Agent': options.userAgent ?? USER_AGENT,
         Accept: options.accept ?? '*/*',
         'Accept-Language': 'en',
         'Accept-Encoding': 'gzip, deflate, br',
@@ -303,7 +312,8 @@ export async function fetchSafe(raw: string, options: FetchOptions): Promise<Fet
   for (let hop = 0; hop <= MAX_HOPS; hop++) {
     const { res, body } = await fetchOnce(url, options, deadline);
     if (body === null) {
-      url = checkUrl(new URL(String(res.headers.location), url).toString());
+      // Some sites still redirect by way of http; the https address is the same page.
+      url = checkUrl(new URL(String(res.headers.location), url).toString().replace(/^http:\/\//i, 'https://'));
       continue;
     }
     return { url: url.toString(), status: res.statusCode ?? 0, contentType: String(res.headers['content-type'] ?? '').toLowerCase(), body };
@@ -390,6 +400,58 @@ export function parseOEmbed(json: unknown): OEmbed {
   };
 }
 
+export interface TikTokPage {
+  /** False for a video that was deleted or is private. */
+  exists: boolean;
+  caption: string | null;
+  author: string | null;
+}
+
+/** Caption and author from the data a TikTok page brings along; null when it has none. */
+export function parseTikTokPage(html: string): TikTokPage | null {
+  const json = html.match(/<script[^>]*\bid="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  if (!json) return null;
+  try {
+    const detail = JSON.parse(json)?.__DEFAULT_SCOPE__?.['webapp.video-detail'];
+    if (!detail || typeof detail !== 'object') return null;
+    const item = detail.itemInfo?.itemStruct;
+    return {
+      exists: !detail.statusCode && !!item,
+      caption: clean(typeof item?.desc === 'string' ? item.desc : null, MAX_CAPTION),
+      author: clean(typeof item?.author?.nickname === 'string' ? item.author.nickname : null, 100),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** The whole description of a YouTube video; its Open Graph tag stops after 70 characters. */
+export function parseYouTubeDescription(html: string): string | null {
+  const json = html.match(/"shortDescription":("(?:[^"\\]|\\.)*")/)?.[1];
+  if (!json) return null;
+  try {
+    return clean(JSON.parse(json), MAX_CAPTION);
+  } catch {
+    return null;
+  }
+}
+
+/** The headings of an article, which is where "20 best cafes" names them. */
+export function parseHeadings(html: string): string | null {
+  const found = new Set<string>();
+  for (const m of html.matchAll(/<h([23])\b[^>]*>([\s\S]*?)<\/h\1>/gi)) {
+    const text = clean(decodeEntities(m[2].replace(/<[^>]*>/g, ' ')), 150);
+    if (text) found.add(text);
+  }
+  return clean([...found].join(' · '), MAX_HEADINGS);
+}
+
+/** Instagram wraps the caption: `54 likes, 0 comments - anna on March 25, 2026: "Hanoi eats"`. */
+export function unwrapInstagram(description: string | null): { author: string | null; caption: string | null } {
+  const m = description?.match(/^(?:[^"]{0,80}? - )?([\w.]{1,40}) on [A-Z][a-z]+ \d{1,2}, \d{4}: "([\s\S]*)$/);
+  return m ? { author: m[1], caption: clean(m[2].replace(/"\.?\s*$/, ''), MAX_CAPTION) } : { author: null, caption: description };
+}
+
 /**
  * The post's address without the share-sheet noise (`?igsh=`, `?_r=`,
  * `utm_*`), so the same reel shared twice is the same link. A YouTube
@@ -430,6 +492,8 @@ interface Post {
   title: string | null;
   author: string | null;
   caption: string | null;
+  /** What else the page says, for the model only. */
+  headings: string | null;
   image: string | null;
 }
 
@@ -444,19 +508,54 @@ async function oEmbed(endpoint: string): Promise<OEmbed | null> {
   }
 }
 
-async function pageMeta(url: string): Promise<{ url: string; meta: PageMeta } | null> {
+async function readPage(url: string, options: { userAgent?: string; maxBytes?: number } = {}): Promise<{ url: string; html: string } | null> {
+  const get = (userAgent?: string) =>
+    fetchSafe(url, { maxBytes: options.maxBytes ?? MAX_HTML_BYTES, truncate: true, accept: 'text/html,application/xhtml+xml', userAgent });
   try {
-    const res = await fetchSafe(url, { maxBytes: MAX_HTML_BYTES, truncate: true, accept: 'text/html,application/xhtml+xml' });
+    let res = await get(options.userAgent);
+    // Some sites turn away the preview of a big network but not a plain one.
+    if (!options.userAgent && (res.status === 401 || res.status === 403)) res = await get(NEUTRAL_AGENT);
     if (res.status !== 200 || !/html/.test(res.contentType)) return null;
-    return { url: res.url, meta: parseOpenGraph(res.body.toString('utf8')) };
+    return { url: res.url, html: res.body.toString('utf8') };
   } catch (err) {
     logger.warn('link import: page failed', { host: new URL(url).hostname, err: String(err) });
     return null;
   }
 }
 
-/** Everything we can learn about a post without watching it. */
-async function readPost(start: URL): Promise<Post> {
+/** TikTok: oEmbed when it still names the caption, else the page. Null when there is no such video. */
+async function readTikTok(post: Post): Promise<Post | null> {
+  // A short link that no longer works ends on the start page.
+  if (new URL(post.url).pathname === '/') return null;
+  const o = await oEmbed(`https://www.tiktok.com/oembed?url=${encodeURIComponent(post.url)}`);
+  if (o?.title) return { ...post, caption: o.title, author: o.author, image: o.thumbnail };
+  // The picture a preview gets keeps working for a year, the ones in the
+  // page for two days, so it takes both.
+  const [preview, page] = await Promise.all([readPage(post.url), readPage(post.url, { userAgent: NEUTRAL_AGENT })]);
+  const data = page && parseTikTokPage(page.html);
+  if (data && !data.exists) return null;
+  const meta = preview && parseOpenGraph(preview.html);
+  // The preview's title only says "Watch the full video now! TikTok · name".
+  const named = meta?.title?.match(/TikTok · (.+)$/)?.[1] ?? null;
+  return { ...post, caption: data?.caption ?? null, author: o?.author ?? data?.author ?? named, image: o?.thumbnail ?? meta?.image ?? null };
+}
+
+/** YouTube: title, channel and picture from oEmbed, the description from the page. Null when there is no such video. */
+async function readYouTube(post: Post): Promise<Post | null> {
+  const [o, page] = await Promise.all([
+    oEmbed(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(post.url)}`),
+    readPage(post.url, { maxBytes: MAX_YOUTUBE_BYTES }),
+  ]);
+  const meta = page && parseOpenGraph(page.html);
+  const description = page && parseYouTubeDescription(page.html);
+  const isVideo = /[?&]v=|youtu\.be\/|\/(?:shorts|live)\//.test(post.url);
+  if (!o && !description && isVideo) return null;
+  const teaser = meta?.description && !/^Enjoy the videos and music you love/.test(meta.description) ? meta.description : null;
+  return { ...post, url: page?.url ?? post.url, title: o?.title ?? meta?.title ?? null, author: o?.author ?? null, caption: description ?? teaser, image: o?.thumbnail ?? meta?.image ?? null };
+}
+
+/** Everything we can learn about a post without watching it, or null when there is nothing to read. */
+async function readPost(start: URL): Promise<Post | null> {
   let url = start.toString();
   const source = sourceOfUrl(url);
   if (source === 'tiktok' && isShortTikTok(start)) {
@@ -466,35 +565,26 @@ async function readPost(start: URL): Promise<Post> {
       logger.warn('link import: short link did not resolve', { err: String(err) });
     }
   }
-  const post: Post = { source, url, title: null, author: null, caption: null, image: null };
+  const post: Post = { source, url, title: null, author: null, caption: null, headings: null, image: null };
+  if (source === 'tiktok') return readTikTok(post);
+  if (source === 'youtube') return readYouTube(post);
 
-  if (source === 'tiktok' || source === 'youtube') {
-    const endpoint = source === 'tiktok'
-      ? `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`
-      : `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(url)}`;
-    const o = await oEmbed(endpoint);
-    if (o) {
-      post.author = o.author;
-      post.image = o.thumbnail;
-      if (source === 'tiktok') post.caption = o.title;
-      else post.title = o.title;
-    }
-  }
+  const page = await readPage(url);
+  if (!page) return null;
+  post.url = page.url;
+  // A shortener or a blog's own link can end on a known platform.
+  if (source === 'link') post.source = sourceOfUrl(page.url);
+  if (post.source === 'tiktok') return readTikTok(post);
+  if (post.source === 'youtube') return readYouTube(post);
 
-  // The page itself: the only way into Instagram and blogs, the
-  // description of a YouTube video, and the fallback when oEmbed failed.
-  if (!post.caption) {
-    const page = await pageMeta(url);
-    if (page) {
-      post.url = page.url;
-      // A shortener or a blog's own link can end on a known platform.
-      if (post.source === 'link') post.source = sourceOfUrl(page.url);
-      post.title = post.title ?? page.meta.title;
-      post.caption = page.meta.description;
-      post.image = post.image ?? page.meta.image;
-    }
+  const meta = parseOpenGraph(page.html);
+  if (post.source === 'instagram') {
+    // A deleted or private post, and the sign-in page, have a title and nothing else.
+    if (!meta.description) return null;
+    const { author, caption } = unwrapInstagram(meta.description);
+    return { ...post, title: meta.title, author, caption, image: meta.image };
   }
-  return post;
+  return { ...post, title: meta.title, caption: meta.description, headings: parseHeadings(page.html), image: meta.image };
 }
 
 async function thumbnail(url: string | null): Promise<{ base64: string; mimeType: string } | null> {
@@ -581,15 +671,15 @@ export const importActivityLink = onCall(
     await consumeQuota(uid, 'importActivityLink');
 
     const post = await readPost(link);
-    const image = await thumbnail(post.image);
-    const caption = post.caption ?? post.title;
-    if (!caption && !image) {
-      throw new HttpsError('failed-precondition', 'Could not read that post. Paste the caption or add it by hand.');
+    const image = post && await thumbnail(post.image);
+    const caption = post && (post.caption ?? post.title);
+    if (!post || (!caption && !image)) {
+      throw new HttpsError('failed-precondition', 'Could not read that post. Add it by hand.');
     }
 
     const sourceUrl = canonicalPostUrl(post.url);
     const prompt = buildLinkImportPrompt(
-      { source: post.source, url: sourceUrl, title: post.title, author: post.author, caption: post.caption },
+      { source: post.source, url: sourceUrl, title: post.title, author: post.author, caption: [post.caption, post.headings && `Headings on the page: ${post.headings}`].filter(Boolean).join('\n') || null },
       stops,
       !!image,
       languageOf(request.data?.language),
@@ -598,15 +688,19 @@ export const importActivityLink = onCall(
       ? await generateFromImage(geminiKey.value(), prompt, image.base64, image.mimeType)
       : await generateText(geminiKey.value(), prompt, 2048, 0.2);
     const parsed = extractJsonArray(raw);
-    if (!parsed) logger.warn('importActivityLink: no JSON array in response', { preview: raw.slice(0, 300) });
+    if (!parsed) {
+      logger.warn('importActivityLink: no JSON array in response', { preview: raw.slice(0, 300) });
+      throw new HttpsError('unavailable', 'The AI service did not respond. Please try again.');
+    }
 
     return {
       source: post.source,
       source_url: sourceUrl,
       image_url: post.image,
+      title: post.title,
       author: post.author,
       caption: caption ? caption.slice(0, MAX_CAPTION) : null,
-      activities: coerceImportedActivities(parsed ?? [], stops.map((s) => s.id)),
+      activities: coerceImportedActivities(parsed, stops.map((s) => s.id)),
     };
   },
 );

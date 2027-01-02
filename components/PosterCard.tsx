@@ -20,6 +20,7 @@ export function PosterCard({
   countries = [],
   lead,
   corner,
+  said,
   title,
   titleLines = 1,
   meta,
@@ -35,6 +36,8 @@ export function PosterCard({
   lead?: ReactNode;
   /** Top right: what the card is compared by, a price. */
   corner?: ReactNode;
+  /** What `lead` and `corner` show, in words: VoiceOver reads the card as one. */
+  said?: string;
   title: string;
   titleLines?: number;
   meta: string;
@@ -52,7 +55,7 @@ export function PosterCard({
       activeOpacity={0.9}
       disabled={!onPress}
       accessibilityRole={onPress ? 'button' : undefined}
-      accessibilityLabel={[title, meta].filter(Boolean).join(', ')}
+      accessibilityLabel={[title, said, meta].filter(Boolean).join(', ')}
     >
       {children}
       {/* Only the lower half darkens, and only as far as the name needs. */}

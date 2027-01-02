@@ -1,6 +1,7 @@
 import * as Location from 'expo-location';
 import { cityCoords } from './geocoding';
-import { updateActivity, type LocalActivity } from './activities';
+import { setActivityPoint, type LocalActivity } from './activities';
+import { requireEditable } from './database';
 
 /** What was looked up in this session, found or not: the geocoder is rate-limited and never asked the same twice. */
 const tried = new Set<string>();
@@ -59,8 +60,14 @@ export async function locateActivities(
   stopOf: (a: LocalActivity) => { city: string; country: string; country_code: string | null } | null,
   onFound: () => void,
 ): Promise<void> {
-  for (const a of list) {
-    if (a.latitude !== null || a.followed) continue;
+  const missing = list.filter((a) => a.latitude === null);
+  if (missing.length === 0) return;
+  try {
+    await requireEditable(missing[0].journey_id);
+  } catch {
+    return; // A friend's trip we only look at: they look it up.
+  }
+  for (const a of missing) {
     const name = a.place ?? a.address;
     const stop = stopOf(a);
     if (!name || !stop) continue;
@@ -81,7 +88,7 @@ export async function locateActivities(
     // The city's own result for a place in another city (a Pattaya post on
     // a Bangkok stop) is fine: it is where the place is.
     try {
-      await updateActivity(a.id, { latitude: found.latitude, longitude: found.longitude });
+      await setActivityPoint(a.id, a.updated_at, { latitude: found.latitude, longitude: found.longitude });
       onFound();
     } catch {
       // Gone meanwhile, or not ours to change: the next look tries nothing.

@@ -10,12 +10,18 @@ const hasGlass = isLiquidGlassAvailable();
 const Shell = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
+/** "250.000 VND": the currency stays beside its amount, a little smaller if need be. From a million on there is no room for both. */
+function isMoney(value: string, unit?: string): boolean {
+  return !!unit && /^[A-Z]{3}$/.test(unit) && /^[\d.,]{1,8}$/.test(value);
+}
+
 /**
  * Two short words take two lines. On iOS the text shrinks as far as it has
  * to (React Native ignores `minimumFontScale` there), so one line made
  * "Auf der Suche" tiny. A long word stays on one, or it would break inside.
  */
 function linesFor(value: string, unit?: string): number {
+  if (isMoney(value, unit)) return 1;
   const words = [value, unit].filter(Boolean).join(' ').split(/\s+/);
   return words.length > 1 && words.every((w) => w.length <= 9) ? 2 : 1;
 }
@@ -56,7 +62,7 @@ export function StatTile({
       <Text style={styles.label}>{label}</Text>
       <View style={styles.valueRow}>
         {icon && <Ionicons name={icon} size={16} color={Colors.text} />}
-        <Text style={styles.value} numberOfLines={linesFor(value, unit)} adjustsFontSizeToFit minimumFontScale={0.8}>
+        <Text style={styles.value} numberOfLines={linesFor(value, unit)} adjustsFontSizeToFit minimumFontScale={isMoney(value, unit) ? 0.6 : 0.8}>
           {value}
           {unit && <Text style={styles.unit}> {unit}</Text>}
         </Text>

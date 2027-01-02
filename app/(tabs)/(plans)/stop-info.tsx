@@ -19,22 +19,25 @@ import { SectionLabel } from '../../../components/visaForm';
 import { StatRow, StatTile } from '../../../components/StatTile';
 import { CityTips } from '../../../components/MarkdownTips';
 import { MissingRoute } from '../../../components/MissingRoute';
+import { ACTIVITIES_ICON } from '../../../components/activities/visuals';
 import { transportInfo } from '../../../components/TransportPicker';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { getRuleForCitizen, type VisaRule } from '../../../constants/visaRules';
 import { useAccommodation } from '../../../hooks/useAccommodations';
 import { useVisaTracker } from '../../../hooks/useVisaTracker';
-import { countDays, toYmd } from '../../../lib/days';
+import { countDays, formatLongDay, toYmd } from '../../../lib/days';
 import { setPendingActivities, setPendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
 import { DetailCard, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
 import { ACTIVITIES_UI } from '../../../lib/activityModel';
 import { primaryOption } from '../../../lib/accommodationModel';
 import { isBooked } from '../../../lib/stayPlan';
+import { useTrip } from '../../../hooks/useTrip';
 import { showToast } from '../../../lib/toast';
+import { errorText } from '../../../lib/i18n/errorText';
 import { useTranslation } from '../../../contexts/LanguageContext';
-import { activeLanguage, appLocale } from '../../../lib/i18n/locale';
+import { activeLanguage } from '../../../lib/i18n/locale';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
@@ -68,8 +71,6 @@ type Params = {
 const hasGlass = isLiquidGlassAvailable();
 const GlassCard = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
-
-const fmtLong = (d: Date) => d.toLocaleDateString(appLocale(), { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
 
 /** Where the stop stands from today: "Starts in 50 days", "Today: Day 2 of 4", "Ended 3 days ago". */
 function whenStat(start: Date, end: Date, days: number, t: TFunc): { label: string; value: string; unit?: string } {
@@ -116,7 +117,7 @@ export default function StopInfoScreen() {
   const stopIds = useMemo(() => [params.stopSyncId ?? null], [params.stopSyncId]);
   const { byStop: activitiesByStop } = useJourneyActivities(params.journeySyncId, stopIds);
   const things = params.stopSyncId ? activitiesByStop.get(params.stopSyncId) ?? [] : [];
-  const readOnly = params.readOnly === '1';
+  const { readOnly } = useTrip(params.journeySyncId, params.readOnly);
   const bed = stay && isBooked(stay) ? stay : null;
   const saved = stay ? bedText(stay, t) : null;
 
@@ -170,7 +171,12 @@ export default function StopInfoScreen() {
         text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
-          await deleteJourneyLeg(Number(params.legId));
+          try {
+            await deleteJourneyLeg(Number(params.legId));
+          } catch (err) {
+            showToast(errorText(err, t('expenses.couldNotDelete')), 'error');
+            return;
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           nav.goBack();
           showToast(t('stopInfo.stopRemoved'));
@@ -226,9 +232,9 @@ export default function StopInfoScreen() {
         <View style={styles.section}>
           <SectionLabel>{t('stopInfo.stopDetails')}</SectionLabel>
           <DetailCard>
-            <DetailRow icon="log-in-outline" label={t('stopInfo.arrival')} value={fmtLong(startDate)} />
+            <DetailRow icon="log-in-outline" label={t('stopInfo.arrival')} value={formatLongDay(startDate)} />
             <DetailSeparator />
-            <DetailRow icon="log-out-outline" label={t('stopInfo.departure')} value={fmtLong(endDate)} />
+            <DetailRow icon="log-out-outline" label={t('stopInfo.departure')} value={formatLongDay(endDate)} />
             {visa ? (
               <>
                 <DetailSeparator />
@@ -266,7 +272,7 @@ export default function StopInfoScreen() {
         {ACTIVITIES_UI && params.stopSyncId && params.journeySyncId && (!readOnly || things.length > 0) ? (
           <View style={styles.section}>
             <LinkCard
-              icon="sparkles-outline"
+              icon={ACTIVITIES_ICON}
               title={things.length === 0 ? t('nav.thingsToDo') : things.length === 1 ? t('stopInfo.oneThing') : t('stopInfo.manyThings', { count: things.length })}
               sub={things.length === 0 ? t('stopInfo.ideasSuggestions') : things.slice(0, 3).map((a) => a.title).join(', ')}
               onPress={openActivities}

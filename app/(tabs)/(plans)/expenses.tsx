@@ -1,33 +1,36 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { ExpenseRow } from '../../../components/expenses/ExpenseRow';
+import { Face } from '../../../components/expenses/Face';
 import { MissingRoute } from '../../../components/MissingRoute';
-import { DetailCard, DetailSeparator, SectionHead } from '../../../components/SheetRows';
+import { DetailCard, DetailSeparator, OfferCard, SectionHead } from '../../../components/SheetRows';
 import { StatRow, StatTile } from '../../../components/StatTile';
-import { Avatar } from '../../../components/TravellerAvatars';
+import type { AvatarPerson } from '../../../components/TravellerAvatars';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
-import { useJourneyExpenses, useTravellerPeople } from '../../../hooks/useExpenses';
+import { useJourneyExpenses, useStayOffers, useTravellerPeople } from '../../../hooks/useExpenses';
+import { useTrip } from '../../../hooks/useTrip';
+import { consumePendingDocument } from '../../../lib/accommodationBridge';
 import { currencyForCountry } from '../../../lib/currencies';
-import { getJourneyWithLegs, type JourneyLeg, type JourneyWithLegs } from '../../../lib/database';
-import { fromYmd, toYmd } from '../../../lib/days';
+import type { JourneyLeg } from '../../../lib/database';
+import { formatDaySmart, toYmd } from '../../../lib/days';
 import { addExpense, type LocalExpense } from '../../../lib/expenses';
-import { balances, formatAmount, guessCategory, openBalances, parseQuickEntry, settleUp, stopIdForDate, tileAmount, tripTotals, type Transfer } from '../../../lib/expenseModel';
+import { balances, betweenPeople, formatAmount, guessCategory, openBalances, parseQuickEntry, settleUp, stopIdForDate, tileAmount, tripTotals, type Transfer } from '../../../lib/expenseModel';
 import { Dropdown } from '../../../components/Dropdown';
 import { useTranslation } from '../../../contexts/LanguageContext';
-
-type TFunc = (key: string, params?: Record<string, string | number>) => string;
+import type { PaidStay } from '../../../lib/paidStays';
 import { pickReceipt, receiptImageUri, setPendingReceipt } from '../../../lib/receipts';
 import { showActionSheet } from '../../../lib/actionSheet';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { FormCard, FormField } from '../../../components/FormField';
 import { EmptyState } from '../../../components/EmptyState';
-import { appLocale } from '../../../lib/i18n/locale';
 import { errorText } from '../../../lib/i18n/errorText';
+
+type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
 type Params = {
   journeyId: string;
@@ -36,7 +39,6 @@ type Params = {
   readOnly?: string;
 };
 
-
 /** "Today", "Yesterday", "Nov 6", "Nov 6, 2025": the heading over a day's expenses. */
 function dayLabel(ymd: string, t: TFunc): string {
   const today = toYmd(new Date());
@@ -44,9 +46,7 @@ function dayLabel(ymd: string, t: TFunc): string {
   const y = new Date();
   y.setDate(y.getDate() - 1);
   if (ymd === toYmd(y)) return t('expenses.yesterday');
-  const d = fromYmd(ymd);
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  return d.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  return formatDaySmart(ymd);
 }
 
 /** What a new expense is in: what the last one was in, else the money of the stop you are at, else the first stop's. */
@@ -58,11 +58,12 @@ function defaultCurrency(expenses: LocalExpense[], legs: JourneyLeg[]): string {
 }
 
 /**
- * What the trip costs and who owes whom, on one page: a line to type an
- * expense into (or a camera for the receipt), three tiles, the payments
- * that settle up, and the expenses by day as row cards. Built like the
- * things to do: a native header, the app's cards and tiles, every edit in
- * its own sheet.
+ * What the trip costs and who owes whom, on one page: three tiles, a line
+ * to type an expense into (or a camera for the receipt), the payments that
+ * settle up, and the expenses by day as row cards. Above it all a paid stay
+ * that is missing here. Built like the things to do: a native header, the
+ * app's cards and tiles, every edit in its own sheet. Alone on the trip
+ * nothing speaks of parts and balances.
  */
 export default function ExpensesScreen() {
   const { t } = useTranslation();
@@ -70,22 +71,30 @@ export default function ExpensesScreen() {
   const router = useRouter();
   const nav = useNavigation();
   const journeyId = Number(params.journeyId);
-  const readOnly = params.readOnly === '1';
-  const [journey, setJourney] = useState<JourneyWithLegs | null | undefined>(undefined);
+  const { journey, legs, readOnly } = useTrip(journeyId, params.readOnly);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const loadJourney = useCallback(() => {
-    if (journeyId) getJourneyWithLegs(journeyId).then(setJourney);
-  }, [journeyId]);
-  useEffect(loadJourney, [loadJourney]);
-  useFocusEffect(loadJourney);
-
   const { expenses, loaded, refresh } = useJourneyExpenses(params.journeySyncId);
   const { documents, loaded: peopleLoaded, people, meId, travellerIds, nameOf } = useTravellerPeople(journeyId);
-  const legs = useMemo(() => journey?.legs ?? [], [journey]);
   const currency = defaultCurrency(expenses, legs);
   const receiptOf = useMemo(() => new Map(documents.map((d) => [d.sync_id, d])), [documents]);
+  const cityOf = useMemo(() => new Map(legs.map((l) => [l.sync_id, l.city])), [legs]);
+  const alone = !betweenPeople(travellerIds, expenses);
+  // On a friend's trip you may only look at, there is no part of yours.
+  const withMine = !alone && meId !== null;
+  const { offers, ready: offersReady, hide: hideOffer } = useStayOffers(journeyId, legs, expenses);
+
+  // The expense's sheet closes and leaves its receipt behind; the document
+  // is pushed from here, as the trip does it for a stop (see accommodationBridge).
+  useFocusEffect(
+    useCallback(() => {
+      const id = consumePendingDocument();
+      if (id === null) return;
+      const timer = setTimeout(() => router.push({ pathname: '/(tabs)/(plans)/document', params: { id: String(id) } }), 350);
+      return () => clearTimeout(timer);
+    }, [router]),
+  );
 
   const sums = useMemo(() => tripTotals(expenses), [expenses]);
   const transfers = useMemo(() => settleUp(expenses), [expenses]);
@@ -156,7 +165,7 @@ export default function ExpensesScreen() {
     } catch (err: any) {
       showToast(errorText(err, t('expenses.couldNotOpenCamera')), 'error');
     }
-  }, [openForm]);
+  }, [openForm, t]);
 
   const chooseReceipt = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -191,7 +200,7 @@ export default function ExpensesScreen() {
   }, [nav, readOnly, openForm, snap, t]);
 
   if (!params.journeySyncId || !journeyId || journey === null) return <MissingRoute title={t('nav.expenses')} message={t('documents.tripGone')} />;
-  if (journey === undefined || !loaded || !peopleLoaded) return <Stack.Screen options={{ title: t('nav.expenses') }} />;
+  if (journey === undefined || !loaded || !peopleLoaded || !offersReady) return <Stack.Screen options={{ title: t('nav.expenses') }} />;
 
   // By day, newest first; the list is already in that order.
   const days: { date: string; items: LocalExpense[] }[] = [];
@@ -202,11 +211,31 @@ export default function ExpensesScreen() {
   }
   const others = sums.slice(1);
 
+  // One at a time: the next follows once this one is taken or waved away, and the numbers stay in sight.
+  const offer: PaidStay | undefined = readOnly ? undefined : offers[0];
+  const offerStop = offer && legs.find((l) => l.sync_id === offer.stop_id);
+  const offerCard = offer && offerStop ? (
+    <OfferCard
+      code={offerStop.country_code}
+      title={offer.name ?? t('expenses.stayIn', { city: offerStop.city })}
+      sub={t('expenses.stayPaid', { amount: formatAmount(offer.amount), currency: offer.currency })}
+      action={t('expenses.takeOver')}
+      onPress={() => openForm({
+        stay: offer.stop_id,
+        title: offer.name ?? t('expenses.stayIn', { city: offerStop.city }),
+        amount: String(offer.amount),
+        currency: offer.currency,
+      })}
+      onDismiss={() => hideOffer(offer)}
+    />
+  ) : null;
+
   if (expenses.length === 0) {
     return (
       <>
         <Stack.Screen options={{ title: t('nav.expenses') }} />
-        <Empty readOnly={readOnly} owner={journey.shared_owner_name ?? null} onSnap={chooseReceipt} onManual={() => openForm()} />
+        {offerCard && <View style={styles.offerAlone}>{offerCard}</View>}
+        <Empty readOnly={readOnly} alone={alone} owner={journey.shared_owner_name ?? null} onSnap={chooseReceipt} onManual={() => openForm()} />
       </>
     );
   }
@@ -215,6 +244,19 @@ export default function ExpensesScreen() {
     <>
       <Stack.Screen options={{ title: t('nav.expenses') }} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag">
+        {offerCard}
+
+        <StatRow>
+          <StatTile label={t('expenses.total')} {...tileAmount(sums[0].total, main)} />
+          {withMine && <StatTile label={t('expenses.yourPart')} {...tileAmount(myPart, main)} />}
+          {withMine && (mine
+            ? <StatTile label={mine.net > 0 ? t('expenses.youGetBack') : t('expenses.youOwe')} {...tileAmount(Math.abs(mine.net), mine.currency)} />
+            : <StatTile label={t('expenses.balance')} value={t('expenses.settled')} />)}
+        </StatRow>
+        {others.length > 0 && (
+          <Text style={styles.note}>{t('expenses.also', { list: others.map((s) => `${formatAmount(s.total)} ${s.currency}`).join(', ') })}</Text>
+        )}
+
         {!readOnly && (
           <FormCard>
             <FormField
@@ -227,29 +269,18 @@ export default function ExpensesScreen() {
               editable={!busy}
               autoCorrect={false}
               trailing={busy ? (
-              <ActivityIndicator size="small" color={Colors.textSecondary} style={styles.quickButton} />
-            ) : draft.trim() ? (
-              <Pressable onPress={quickAdd} hitSlop={8} accessibilityRole="button" accessibilityLabel={t('expenses.add')} style={({ pressed }) => [styles.quickButton, pressed && { opacity: 0.6 }]}>
-                <Ionicons name="arrow-up-circle" size={30} color={Colors.text} />
-              </Pressable>
-            ) : (
-              <Pressable onPress={chooseReceipt} hitSlop={8} accessibilityRole="button" accessibilityLabel={t('expenses.addReceipt')} style={({ pressed }) => [styles.quickButton, styles.quickCamera, pressed && { opacity: 0.6 }]}>
-                <Ionicons name="camera-outline" size={20} color={Colors.text} />
-              </Pressable>
-            )}
+                <ActivityIndicator size="small" color={Colors.textSecondary} style={styles.quickButton} />
+              ) : draft.trim() ? (
+                <Pressable onPress={quickAdd} hitSlop={8} accessibilityRole="button" accessibilityLabel={t('expenses.add')} style={({ pressed }) => [styles.quickButton, pressed && { opacity: 0.6 }]}>
+                  <Ionicons name="arrow-up-circle" size={30} color={Colors.text} />
+                </Pressable>
+              ) : (
+                <Pressable onPress={chooseReceipt} hitSlop={8} accessibilityRole="button" accessibilityLabel={t('expenses.addReceipt')} style={({ pressed }) => [styles.quickButton, styles.quickCamera, pressed && { opacity: 0.6 }]}>
+                  <Ionicons name="camera-outline" size={20} color={Colors.text} />
+                </Pressable>
+              )}
             />
           </FormCard>
-        )}
-
-        <StatRow>
-          <StatTile label={t('expenses.total')} {...tileAmount(sums[0].total, main)} />
-          <StatTile label={t('expenses.yourPart')} {...tileAmount(myPart, main)} />
-          {mine
-            ? <StatTile label={mine.net > 0 ? t('expenses.youGetBack') : t('expenses.youOwe')} {...tileAmount(Math.abs(mine.net), mine.currency)} />
-            : <StatTile label={t('expenses.balance')} value={t('expenses.settled')} />}
-        </StatRow>
-        {others.length > 0 && (
-          <Text style={styles.note}>{t('expenses.also', { list: others.map((s) => `${formatAmount(s.total)} ${s.currency}`).join(' · ') })}</Text>
         )}
 
         {transfers.length > 0 && (
@@ -277,6 +308,8 @@ export default function ExpensesScreen() {
                   receiptUri={receiptImageUri(e.receipt_document_id ? receiptOf.get(e.receipt_document_id) : null)}
                   nameOf={nameOf}
                   meId={meId}
+                  alone={alone}
+                  city={cityOf.get(e.stop_id)}
                   onPress={() => openExpense(e)}
                 />
               ))}
@@ -289,12 +322,12 @@ export default function ExpensesScreen() {
 }
 
 /** "Anna owes you 30 EUR": one payment that settles part of the trip. */
-function TransferRow({ transfer: t, meId, nameOf, person }: { transfer: Transfer; meId: string | null; nameOf: (id: string | null) => string; person: { label: string; account: boolean; owner: boolean; seed: string | null } | null }) {
+function TransferRow({ transfer: t, meId, nameOf, person }: { transfer: Transfer; meId: string | null; nameOf: (id: string | null) => string; person: AvatarPerson | null }) {
   const { t: tr } = useTranslation();
   const text = t.from === meId ? tr('expenses.youOweName', { name: nameOf(t.to) }) : t.to === meId ? tr('expenses.nameOwesYou', { name: nameOf(t.from) }) : tr('expenses.nameOwesName', { from: nameOf(t.from), to: nameOf(t.to) });
   return (
     <View style={styles.transfer}>
-      {person ? <Avatar person={person} size={26} /> : <View style={styles.transferBlank} />}
+      <Face person={person} />
       <Text style={styles.transferText} numberOfLines={1}>{text}</Text>
       <Text style={styles.transferAmount}>{formatAmount(t.amount)} <Text style={styles.transferCurrency}>{t.currency}</Text></Text>
     </View>
@@ -302,13 +335,13 @@ function TransferRow({ transfer: t, meId, nameOf, person }: { transfer: Transfer
 }
 
 /** Nothing paid yet: what the page is for, and the two ways in. */
-function Empty({ readOnly, owner, onSnap, onManual }: { readOnly: boolean; owner: string | null; onSnap: () => void; onManual: () => void }) {
+function Empty({ readOnly, alone, owner, onSnap, onManual }: { readOnly: boolean; alone: boolean; owner: string | null; onSnap: () => void; onManual: () => void }) {
   const { t } = useTranslation();
   return (
     <EmptyState
       icons={[{ name: 'card', color: '#A6B4C2' }, { name: 'receipt', color: '#4DC1FF' }, { name: 'cash', color: '#A6B4C2' }]}
       title={t('expenses.nothingPaid')}
-      subtitle={readOnly ? t('expenses.friendNoExpenses', { owner: owner ?? t('expenses.yourFriend') }) : t('expenses.typeHint')}
+      subtitle={readOnly ? t('expenses.friendNoExpenses', { owner: owner ?? t('expenses.yourFriend') }) : t(alone ? 'expenses.typeHintAlone' : 'expenses.typeHint')}
       primary={readOnly ? undefined : { label: t('expenses.snapReceipt'), icon: 'camera-outline', onPress: onSnap }}
       secondary={readOnly ? undefined : { label: t('expenses.addManually'), icon: 'add-circle-outline', onPress: onManual }}
     />
@@ -318,6 +351,8 @@ function Empty({ readOnly, owner, onSnap, onManual }: { readOnly: boolean; owner
 const styles = StyleSheet.create({
   // Same page measures as the things to do.
   content: { padding: 16, paddingBottom: 100, gap: 20 },
+  // Above the empty page, where the offer stands on the full one; the picture centres itself in what is left.
+  offerAlone: { paddingHorizontal: 16, paddingTop: 16 },
   addButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
 
   // One box for the camera, the send arrow and the spinner, so the row keeps
@@ -330,9 +365,7 @@ const styles = StyleSheet.create({
   list: { gap: 10 },
 
   transfer: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  transferBlank: { width: 26, height: 26 },
   transferText: { ...Typography.bodySmall, fontSize: FontSize.subheadline, flex: 1 },
   transferAmount: { ...Typography.bodySmall, fontSize: FontSize.subheadline, fontWeight: '600', fontVariant: ['tabular-nums'] },
   transferCurrency: { ...Typography.caption, fontWeight: '600', color: Colors.textSecondary },
-
 });

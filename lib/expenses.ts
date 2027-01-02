@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
-import { getDatabase } from './database';
-import { localIsNewer } from './syncTime';
+import { getDatabase, requireEditable } from './database';
+import { editStamp, localIsNewer } from './syncTime';
 import { localChanged } from './syncTrigger';
 import { toYmd } from './days';
 import {
@@ -127,31 +127,28 @@ async function writeRow(e: Expense, updatedAt: string, followed: boolean, dirty:
   );
 }
 
-async function isFollowedTrip(journeySyncId: string): Promise<boolean> {
-  const db = await getDatabase();
-  const row = await db.getFirstAsync<{ id: number }>('SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NOT NULL', [journeySyncId]);
-  return !!row;
-}
-
 /** A write from this phone (never from a pull): the sync should push soon. */
-async function writeLocal(e: Expense): Promise<LocalExpense> {
-  const followed = await isFollowedTrip(e.journey_id);
-  await writeRow(e, nowIso(), followed, followed);
+async function writeLocal(e: Expense, stamp = editStamp(e.updated_at)): Promise<LocalExpense> {
+  const { followed } = await requireEditable(e.journey_id);
+  await writeRow(e, stamp, followed, true);
   localChanged();
   return (await getExpense(e.id))!;
 }
 
 /** A new expense. Throws the model's error on bad input. */
-export async function addExpense(journeySyncId: string, stopSyncId: string | null, input: unknown): Promise<LocalExpense> {
+/** `id` only for what there can be one of, as a stop's stay (lib/paidStays.ts). Deleted before, it is back. */
+export async function addExpense(journeySyncId: string, stopSyncId: string | null, input: unknown, id?: string): Promise<LocalExpense> {
   const fields = normalizeExpense(input, null, { today: toYmd(new Date()) });
+  const before = id ? await getExpense(id) : null;
+  if (before && !before.deleted) throw new Error('This stay is among the expenses already.');
   return writeLocal({
     ...fields,
-    id: Crypto.randomUUID(),
+    id: id ?? Crypto.randomUUID(),
     journey_id: journeySyncId,
     stop_id: stopSyncId,
     updated_at: nowIso(),
     deleted: false,
-  });
+  }, before ? editStamp(before.updated_at) : undefined);
 }
 
 /** Changed fields on top of what is there; `stop_id` in the input moves it. */
@@ -171,15 +168,18 @@ export async function deleteExpense(syncId: string): Promise<void> {
 // ─── Sync ────────────────────────────────────────────────────────────────────
 // One cloud document per expense, compared by updated_at.
 
-export interface ExpenseForSync extends Expense {
-  local_id: number;
+export interface ExpenseForSync extends LocalExpense {
+  /** Changed here and not sent yet. */
+  dirty: boolean;
 }
+
+const forSync = (row: ExpenseRow): ExpenseForSync => ({ ...fromRow(row), dirty: row.dirty === 1 });
 
 /** This account's own expenses, tombstones included; a friend's are not ours to push. */
 export async function getAllExpensesForSync(): Promise<ExpenseForSync[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<ExpenseRow>('SELECT * FROM expenses WHERE followed = 0 ORDER BY id ASC');
-  return rows.map(fromRow);
+  return rows.map(forSync);
 }
 
 /** A cloud expense into the local database. Newer side wins; a tombstone tombstones. */
@@ -220,7 +220,7 @@ export async function replaceFollowedExpenses(journeySyncId: string, list: Expen
 export async function getDirtyFollowedExpenses(journeySyncId: string): Promise<ExpenseForSync[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<ExpenseRow>('SELECT * FROM expenses WHERE journey_sync_id = ? AND followed = 1 AND dirty = 1', [journeySyncId]);
-  return rows.map(fromRow);
+  return rows.map(forSync);
 }
 
 /** The edit reached the owner (or was refused as stale). Only if unchanged here since. */

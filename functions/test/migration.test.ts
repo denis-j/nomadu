@@ -52,6 +52,8 @@ const VERSION_7 = `
   PRAGMA foreign_keys = OFF;
   INSERT INTO journey_documents (id, journey_id, traveller_id, kind, title, file_name, sync_id)
     VALUES (1, 1, NULL, 'other', 'Map', 'm.pdf', 'd1'), (2, 1, 1, 'ticket', 'Ticket', 't.pdf', 'd2'), (3, 1, 99, 'ticket', 'Of one who left', 'o.pdf', 'd3');
+  INSERT INTO journey_documents (id, journey_id, traveller_id, kind, title, file_name, sync_id, uploader_uid, cloud_path)
+    VALUES (4, 1, NULL, 'booking', 'Villa, from an earlier sharing', 'v.pdf', 'd4', 'ben', NULL), (5, 1, NULL, 'booking', 'Shared now', 's.pdf', 'd5', 'ben', 'shared/j1/me/all/d5.pdf');
   PRAGMA user_version = 7;
 `;
 
@@ -61,7 +63,9 @@ test('a phone at version 7 keeps its trips, renames a friend and still pulls', a
 
   // The document of a traveller a pull had removed belongs to nobody here, not to everyone.
   const documents = (await getJourneyDocuments(1)).sort((a, b) => a.id - b.id);
-  assert.deepEqual(documents.map((d) => [d.traveller_id, d.former_traveller]), [[null, null], [1, null], [null, '99']]);
+  assert.deepEqual(documents.slice(0, 3).map((d) => [d.traveller_id, d.former_traveller]), [[null, null], [1, null], [null, '99']]);
+  // A friend's from a sharing that is over is ours to share again; one that is shared right now stays theirs.
+  assert.deepEqual(documents.slice(3).map((d) => d.uploader_uid), [null, 'ben']);
 
   await renameJourneyTraveller(1, 'Schwesterherz');
   const [anna] = await getJourneyTravellers(1);

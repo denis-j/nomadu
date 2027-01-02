@@ -21,6 +21,7 @@ import { useTranslation } from '../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../hooks/useDiscardGuard';
 import { FormCard, FormField } from '../../components/FormField';
 import { errorText } from '../../lib/i18n/errorText';
+import { ownerNameOf } from '../../lib/members';
 
 type TFunc = (key: string, params?: Record<string, string | number>) => string;
 
@@ -64,13 +65,17 @@ export default function JoinTripScreen() {
   const [busy, setBusy] = useState(false);
   const leave = useDiscardGuard(useChanged([name]), { androidSheet: true, saving: busy });
 
+  const known = ownerNameOf(preview?.owner_name);
+  const ownerName = known ?? t('activities.yourFriend');
+
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
       setPendingInvite(code ?? null);
       return;
     }
-    if (!code) return;
+    // Still to come over the tabs, see below.
+    if (!code || !router.canGoBack()) return;
     setError(null);
     previewInvite(code)
       .then(setPreview)
@@ -80,17 +85,26 @@ export default function JoinTripScreen() {
         const dead = err?.code === 'functions/not-found' || err?.code === 'functions/invalid-argument';
         setError({ text: errorText(err, t(dead ? 'join.inviteInvalid' : 'join.couldNotLoad')), retry: !dead });
       });
-  }, [code, user, authLoading, attempt]);
+  }, [code, user, authLoading, attempt, router]);
 
   // Without Pro the paywall takes this screen's place (app/_layout.tsx).
   // Then the invite is kept as well, and comes back after the purchase.
   // Whoever joined or closed the sheet is done with it, checked or not.
   const { isPro, loading: subLoading, checkedFor } = useSubscription(user?.uid ?? null);
   const settled = useRef(false);
-  if (user && isPro && !subLoading && checkedFor === user.uid) settled.current = true;
+  const entitled = !!user && isPro && !subLoading && checkedFor === user.uid;
+  if (entitled) settled.current = true;
   useEffect(() => () => {
     if (code && !settled.current) setPendingInvite(code);
   }, [code]);
+
+  // The link opened while the app was closed: with nothing below it the sheet
+  // came up as a page, under the status bar, and its cross led nowhere. So the
+  // tabs first, which bring the invite back, as after signing in.
+  useEffect(() => {
+    if (!entitled || !code || router.canGoBack()) return;
+    setPendingInvite(code).then(() => router.replace('/(tabs)' as any));
+  }, [entitled, code, router]);
 
   // Close this sheet first and push once it is gone: a page pushed while
   // a sheet is still up is laid out in the space behind the sheet.
@@ -134,7 +148,7 @@ export default function JoinTripScreen() {
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {!user && !authLoading && (
           <Text style={styles.hint}>{t('join.signInToCome')}</Text>
         )}
@@ -158,9 +172,9 @@ export default function JoinTripScreen() {
           <>
             {/* The inviter, with the face they carry on the trip itself. */}
             <View style={styles.whoRow}>
-              <Avatar person={{ label: preview.owner_name, account: true, owner: true, seed: preview.owner_avatar }} size={44} animated />
+              <Avatar person={{ label: ownerName, account: true, owner: true, seed: preview.owner_avatar }} size={44} animated />
               <View style={styles.whoText}>
-                <Text style={styles.who}>{t('join.invitesYou', { name: preview.owner_name })}</Text>
+                <Text style={styles.who}>{t('join.invitesYou', { name: ownerName })}</Text>
                 <Text style={styles.title}>{preview.title}</Text>
               </View>
             </View>
@@ -213,7 +227,7 @@ export default function JoinTripScreen() {
                   <Text style={styles.ctaText}>{busy ? t('join.joining') : t('join.comeAlong')}</Text>
                 </CloudyButton>
                 <Text style={styles.foot}>
-                  {t('join.foot', { name: preview.owner_name })}
+                  {known ? t('join.foot', { name: known }) : t('join.footFriend')}
                 </Text>
               </>
             )}

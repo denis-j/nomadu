@@ -1,8 +1,9 @@
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
-import { getDatabase } from './database';
-import { localIsNewer } from './syncTime';
+import { getDatabase, requireEditable } from './database';
+import { editStamp, parseSyncStamp } from './syncTime';
 import { localChanged } from './syncTrigger';
+import { NO_PLAN, mergePlan } from './tripMerge';
 import {
   EMPTY_REQUIREMENTS,
   createPlan,
@@ -18,9 +19,9 @@ import {
  *
  * The rules live in `accommodationModel.ts`; this file only reads a plan out
  * of SQLite, hands it to one of the model's transitions and writes the
- * result back. Every write bumps `updated_at`, which is what the sync
- * compares (`lib/sync.ts`, same last-write-wins as journeys), so a plan an
- * agent edited and a plan edited here meet in the cloud by time.
+ * result back. Every write marks the plan as unsent (`dirty`) and keeps the
+ * version it started from (`base`), so a plan an agent or a friend changed
+ * meanwhile is merged with it, place by place (`tripMerge.ts`).
  *
  * Rows are keyed by the stop's sync id (`sync_id`), see the table comment
  * in `database.ts`.
@@ -48,9 +49,14 @@ interface PlanRow {
   updated_at: string;
   deleted: number;
   followed: number;
-  /** 1 while an edit made here to a friend's plan has not reached the owner. */
+  /** 1 while an edit made here has not reached the cloud, or the friend whose trip it is. */
   dirty: number;
+  /** The plan as the cloud last had it, as JSON (`PlanBase`). */
+  base: string | null;
 }
+
+/** The version an edit started from; without a stamp when the cloud had no plan for the stop yet. */
+export type PlanBase = Omit<AccommodationPlan, 'id' | 'journey_id' | 'stop_id'> & { updated_at: string | null };
 
 interface OptionRow {
   id: number;
@@ -79,11 +85,6 @@ interface OptionRow {
   notes: string | null;
   last_checked_at: string | null;
   sort_order: number;
-}
-
-/** ISO like the visas, not `datetime('now')`: see `userVisas.ts`. */
-function nowIso(): string {
-  return new Date().toISOString();
 }
 
 function parseJson<T>(text: string | null, fallback: T): T {
@@ -122,6 +123,16 @@ function optionFromRow(r: OptionRow): AccommodationOption {
     last_checked_at: r.last_checked_at,
     sort_order: r.sort_order,
   };
+}
+
+function baseOf(row: PlanRow | null): PlanBase | null {
+  const base = parseJson<PlanBase | null>(row?.base ?? null, null);
+  return base && Array.isArray(base.options) ? base : null;
+}
+
+function baseJson(plan: AccommodationPlan, updatedAt: string): string {
+  const { needed, status, check_in, check_out, requirements, options, selected_option_id, booking, notes } = plan;
+  return JSON.stringify({ needed, status, check_in, check_out, requirements, options, selected_option_id, booking, notes, updated_at: updatedAt });
 }
 
 function planFromRows(row: PlanRow, options: OptionRow[]): LocalAccommodation {
@@ -208,19 +219,14 @@ export async function getAccommodationsForJourney(journeyId: number): Promise<Ma
  * transition, so no path can forget an option. In one transaction, or an edit
  * and a pull at the same moment would mix their options.
  *
- * With `readAt`, the stamp of the row as it was read (null: there was none),
- * only while it still has it: edited here in the meantime, the edit stays
- * and goes out with the push.
+ * `base` is the version of the cloud it stands on; `dirty` says that it holds
+ * more than that and has to go out.
  */
-async function writePlan(plan: AccommodationPlan, updatedAt: string, followed = false, readAt?: string | null): Promise<void> {
-  await (await getDatabase()).withExclusiveTransactionAsync((tx) => writePlanRows(tx, plan, updatedAt, followed, readAt));
-}
-
-async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, updatedAt: string, followed: boolean, readAt?: string | null): Promise<void> {
-  const { changes } = await db.runAsync(
+async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, at: { updatedAt: string; followed: boolean; dirty: boolean; base: string | null }): Promise<void> {
+  await db.runAsync(
     `INSERT INTO accommodations
-       (sync_id, journey_sync_id, needed, status, check_in, check_out, requirements, selected_option_sync_id, booking, notes, updated_at, deleted, followed)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+       (sync_id, journey_sync_id, needed, status, check_in, check_out, requirements, selected_option_sync_id, booking, notes, updated_at, deleted, followed, dirty, base)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
      ON CONFLICT(sync_id) DO UPDATE SET
        journey_sync_id = excluded.journey_sync_id,
        needed = excluded.needed,
@@ -233,8 +239,9 @@ async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, update
        notes = excluded.notes,
        updated_at = excluded.updated_at,
        deleted = 0,
-       followed = excluded.followed
-     ${readAt === undefined ? '' : 'WHERE accommodations.updated_at IS ?'}`,
+       followed = excluded.followed,
+       dirty = excluded.dirty,
+       base = excluded.base`,
     [
       plan.id,
       plan.journey_id,
@@ -246,12 +253,12 @@ async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, update
       plan.selected_option_id,
       plan.booking ? JSON.stringify(plan.booking) : null,
       plan.notes,
-      updatedAt,
-      followed ? 1 : 0,
-      ...(readAt === undefined ? [] : [readAt]),
+      at.updatedAt,
+      at.followed ? 1 : 0,
+      at.dirty ? 1 : 0,
+      at.base,
     ],
   );
-  if (changes === 0) return;
   const row = (await loadRow(plan.id, db))!;
 
   const existing = await loadOptions(row.id, db);
@@ -286,67 +293,87 @@ async function writePlanRows(db: SQLiteDatabase, plan: AccommodationPlan, update
   }
 }
 
-/** Is this plan part of a friend's trip followed here? Then it stays theirs. */
-async function isFollowedTrip(journeySyncId: string): Promise<boolean> {
-  const db = await getDatabase();
-  const row = await db.getFirstAsync<{ id: number }>('SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NOT NULL', [journeySyncId]);
-  return !!row;
-}
-
-/**
- * A write from this phone (never from a pull): the sync should push soon.
- * On a friend's trip we may plan, the plan stays theirs (`followed`) and is
- * marked, so the push sends it to the owner and the mirror does not undo it.
- */
-async function writeLocal(plan: AccommodationPlan): Promise<LocalAccommodation> {
-  const followed = await isFollowedTrip(plan.journey_id);
-  await writePlan(plan, nowIso(), followed);
-  if (followed) {
-    const db = await getDatabase();
-    await db.runAsync('UPDATE accommodations SET dirty = 1 WHERE sync_id = ?', [plan.id]);
-  }
-  localChanged();
-  return (await getAccommodationForStop(plan.id))!;
-}
-
 /**
  * One change to a stop's plan, made by the model's rules (`accommodationModel.ts`,
  * `stayPlan.ts`). A plan that does not exist yet is begun in memory and stored
- * with the change: what the model refuses leaves nothing behind.
+ * with the change: what the model refuses leaves nothing behind. Read and
+ * written in one go, so a pull cannot land in between and be taken back.
+ *
+ * On a friend's trip we may plan, the plan stays theirs (`followed`): the
+ * push hands it to the owner.
  */
 export async function changeAccommodation(
   journeySyncId: string,
   stop: { sync_id: string; start_date: string; end_date: string },
   change: (plan: AccommodationPlan) => AccommodationPlan,
 ): Promise<LocalAccommodation> {
-  const plan = (await getAccommodationForStop(stop.sync_id)) ?? createPlan(journeySyncId, { id: stop.sync_id, start_date: stop.start_date, end_date: stop.end_date });
-  return writeLocal(change(plan));
+  const { followed } = await requireEditable(journeySyncId);
+  await (await getDatabase()).withExclusiveTransactionAsync(async (tx) => {
+    const row = await loadRow(stop.sync_id, tx);
+    const plan = row && row.deleted === 0
+      ? planFromRows(row, await loadOptions(row.id, tx))
+      : createPlan(journeySyncId, { id: stop.sync_id, start_date: stop.start_date, end_date: stop.end_date });
+    await writePlanRows(tx, change(plan), {
+      updatedAt: editStamp(row?.updated_at),
+      followed,
+      dirty: true,
+      base: row ? row.base : JSON.stringify({ ...NO_PLAN, check_in: stop.start_date, check_out: stop.end_date, updated_at: null }),
+    });
+  });
+  localChanged();
+  return (await getAccommodationForStop(stop.sync_id))!;
 }
 
 /** The id a new place gets, for `addPlace`. */
 export const newPlaceId = (): string => Crypto.randomUUID();
 
 // ─── Sync ────────────────────────────────────────────────────────────────────
-// One cloud document per plan with the options embedded, compared as a whole
-// by updated_at, exactly like a journey and its stops.
+// One cloud document per plan with the options embedded, like a journey and
+// its stops, and merged like one.
 
 export interface AccommodationForSync extends AccommodationPlan {
   local_id: number;
   updated_at: string;
   deleted: boolean;
   followed: boolean;
+  dirty: boolean;
+  base: PlanBase | null;
+}
+
+/** A plan as it comes from the cloud. */
+export type CloudAccommodation = Omit<AccommodationForSync, 'local_id' | 'followed' | 'dirty' | 'base'>;
+
+async function readForSync(where: string, params: string[] = []): Promise<AccommodationForSync[]> {
+  const db = await getDatabase();
+  const out: AccommodationForSync[] = [];
+  for (const row of await db.getAllAsync<PlanRow>(`SELECT * FROM accommodations WHERE ${where} ORDER BY id ASC`, params)) {
+    const plan = planFromRows(row, row.deleted === 1 ? [] : await loadOptions(row.id));
+    out.push({ ...plan, deleted: row.deleted === 1, dirty: row.dirty === 1, base: baseOf(row) });
+  }
+  return out;
 }
 
 /** This account's own plans, tombstones included; a friend's plans are not ours to push. */
-export async function getAllAccommodationsForSync(): Promise<AccommodationForSync[]> {
-  const db = await getDatabase();
-  const rows = await db.getAllAsync<PlanRow>('SELECT * FROM accommodations WHERE followed = 0 ORDER BY id ASC');
-  const out: AccommodationForSync[] = [];
-  for (const row of rows) {
-    const plan = planFromRows(row, row.deleted === 1 ? [] : await loadOptions(row.id));
-    out.push({ ...plan, deleted: row.deleted === 1 });
-  }
-  return out;
+export const getAllAccommodationsForSync = (): Promise<AccommodationForSync[]> => readForSync('followed = 0');
+
+export async function getAccommodationForSync(stopSyncId: string): Promise<AccommodationForSync | null> {
+  return (await readForSync('sync_id = ? AND followed = 0', [stopSyncId]))[0] ?? null;
+}
+
+/**
+ * An own plan is in the cloud as `sent` (`journeySent` in `database.ts` says
+ * it for a trip): the base of the next edit, and nothing unsent any more,
+ * unless something changed here since it was read.
+ */
+export async function accommodationSent(read: AccommodationForSync, sentAt: string): Promise<void> {
+  await (await getDatabase()).withExclusiveTransactionAsync(async (tx) => {
+    await tx.runAsync(
+      `UPDATE accommodations SET base = ? WHERE sync_id = ? AND followed = 0
+         AND CASE WHEN base IS NULL THEN NULL ELSE json_extract(base, '$.updated_at') END IS ?`,
+      [baseJson(read, sentAt), read.id, read.base?.updated_at ?? null],
+    );
+    await tx.runAsync('UPDATE accommodations SET dirty = 0, updated_at = ? WHERE sync_id = ? AND followed = 0 AND updated_at IS ?', [sentAt, read.id, read.updated_at]);
+  });
 }
 
 /**
@@ -368,48 +395,64 @@ export async function replaceFollowedPlans(journeySyncId: string, plans: (Accomm
   const local = await db.getAllAsync<{ sync_id: string }>('SELECT sync_id FROM accommodations WHERE journey_sync_id = ? AND followed = 1 AND deleted = 0', [journeySyncId]);
   for (const row of local) {
     if (!keep.has(row.sync_id) && !dirty.has(row.sync_id)) {
-      await db.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE sync_id = ?', [nowIso(), row.sync_id]);
+      await db.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE sync_id = ?', [new Date().toISOString(), row.sync_id]);
     }
   }
   for (const plan of plans) {
-    if (!dirty.has(plan.id)) await writePlan(plan, plan.updated_at, true);
+    if (dirty.has(plan.id)) continue;
+    await db.withExclusiveTransactionAsync(async (tx) => {
+      // Edited in the moment since `dirty` was read: it waits like the others.
+      const row = await loadRow(plan.id, tx);
+      if (keepEdits && row?.dirty === 1) return;
+      await writePlanRows(tx, plan, { updatedAt: plan.updated_at, followed: true, dirty: false, base: baseJson(plan, plan.updated_at) });
+    });
   }
 }
 
 /** Plans of a friend's trip changed here and not yet with the owner, tombstones included. */
-export async function getDirtyFollowedPlans(journeySyncId: string): Promise<AccommodationForSync[]> {
-  const db = await getDatabase();
-  const rows = await db.getAllAsync<PlanRow>('SELECT * FROM accommodations WHERE journey_sync_id = ? AND followed = 1 AND dirty = 1', [journeySyncId]);
-  const out: AccommodationForSync[] = [];
-  for (const row of rows) {
-    const plan = planFromRows(row, row.deleted === 1 ? [] : await loadOptions(row.id));
-    out.push({ ...plan, deleted: row.deleted === 1 });
-  }
-  return out;
-}
+export const getDirtyFollowedPlans = (journeySyncId: string): Promise<AccommodationForSync[]> =>
+  readForSync('journey_sync_id = ? AND followed = 1 AND dirty = 1', [journeySyncId]);
 
-/** The plan reached the owner (or was refused as stale). Only if unchanged here since. */
-export async function clearPlanDirty(stopSyncId: string, updatedAt: string): Promise<void> {
-  const db = await getDatabase();
-  await db.runAsync('UPDATE accommodations SET dirty = 0 WHERE sync_id = ? AND updated_at = ?', [stopSyncId, updatedAt]);
+/** A friend's plan went out, or was refused as stale; `sharedJourneySent` in `database.ts` says it for the trip. */
+export async function sharedPlanSent(read: AccommodationForSync, taken: boolean): Promise<void> {
+  await (await getDatabase()).withExclusiveTransactionAsync(async (tx) => {
+    await tx.runAsync('UPDATE accommodations SET dirty = 0 WHERE sync_id = ? AND updated_at = ?', [read.id, read.updated_at]);
+    if (taken) await tx.runAsync('UPDATE accommodations SET base = ? WHERE sync_id = ? AND followed = 1 AND dirty = 1', [baseJson(read, read.updated_at), read.id]);
+  });
 }
 
 /**
- * Bring one cloud plan into the local database. Newer side wins as a whole;
- * a cloud tombstone tombstones the local row.
+ * Bring one cloud plan into the local database. One edited here in the
+ * meantime is merged with it and stays unsent; a cloud tombstone (the stop is
+ * gone) tombstones the local row.
  */
-export async function upsertAccommodationFromCloud(remote: Omit<AccommodationForSync, 'local_id' | 'followed'>): Promise<void> {
-  const existing = await loadRow(remote.id);
-  if (existing && localIsNewer(existing.updated_at, remote.updated_at)) return;
-  if (remote.deleted) {
-    if (existing) {
-      const db = await getDatabase();
-      await db.withExclusiveTransactionAsync(async (tx) => {
-        const { changes } = await tx.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE id = ? AND updated_at IS ?', [remote.updated_at, existing.id, existing.updated_at]);
-        if (changes > 0) await tx.runAsync('DELETE FROM accommodation_options WHERE accommodation_id = ?', [existing.id]);
-      });
+export async function upsertAccommodationFromCloud(remote: CloudAccommodation): Promise<void> {
+  await (await getDatabase()).withExclusiveTransactionAsync(async (tx) => {
+    const row = await loadRow(remote.id, tx);
+    const was = baseOf(row);
+    let plan: AccommodationPlan = remote;
+    let updatedAt = remote.updated_at;
+    let dirty = false;
+    if (row?.dirty === 1 && was) {
+      // Edited here since `was`. A version no newer than that is an old answer, or the very same.
+      if (row.deleted === 1 || (was.updated_at && remote.updated_at <= was.updated_at)) return;
+      if (!remote.deleted) {
+        const mine: AccommodationPlan = planFromRows(row, await loadOptions(row.id, tx));
+        plan = mergePlan<AccommodationPlan>(was, mine, remote);
+        updatedAt = [row.updated_at, remote.updated_at].map(editStamp).sort()[1];
+        dirty = true;
+      }
+    } else if (row) {
+      const ahead = parseSyncStamp(row.updated_at).getTime() - parseSyncStamp(remote.updated_at).getTime();
+      // An old answer, or an edit from before the app kept `was`: last write wins.
+      if (ahead > 0 || (ahead === 0 && was)) return;
     }
-    return;
-  }
-  await writePlan(remote, remote.updated_at, false, existing?.updated_at ?? null);
+    if (remote.deleted) {
+      if (!row) return;
+      await tx.runAsync('UPDATE accommodations SET deleted = 1, dirty = 0, updated_at = ?, base = ? WHERE id = ?', [remote.updated_at, baseJson({ ...remote, options: [] }, remote.updated_at), row.id]);
+      await tx.runAsync('DELETE FROM accommodation_options WHERE accommodation_id = ?', [row.id]);
+      return;
+    }
+    await writePlanRows(tx, plan, { updatedAt, followed: false, dirty, base: baseJson(remote, remote.updated_at) });
+  });
 }

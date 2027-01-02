@@ -54,7 +54,8 @@ export const ACTIVITY_CATEGORY_ICONS: Record<ActivityCategory, string> = {
   sport: 'bicycle-outline',
   wellness: 'flower-outline',
   shopping: 'bag-handle-outline',
-  other: 'sparkles-outline',
+  // The symbol of the whole page, as for other expenses. The sparkles are the AI's.
+  other: 'compass-outline',
 };
 
 /** Where an activity came from: typed in, the user's agent, an AI suggestion, or a shared link. */
@@ -166,8 +167,25 @@ export function sourceOfUrl(url: string): ActivitySource {
   return 'link';
 }
 
+/** Typed or copied without https:// in front; only where that can be nothing but a post. */
+const BARE_POST = /(?:^|\s)((?:(?:www|m|vm|vt)\.)?(?:tiktok\.com|instagram\.com|youtube\.com|youtu\.be)\/[^\s<>"']+)/i;
+
 /** The first http(s) link in a piece of text, as a share sheet or the clipboard hands it over. */
 export function firstUrl(text: string): string | null {
-  const match = text.match(/https?:\/\/[^\s<>"']+/i);
-  return match ? match[0].replace(/[).,!?]+$/, '') : null;
+  const bare = text.match(BARE_POST)?.[1];
+  const found = text.match(/https?:\/\/[^\s<>"']+/i)?.[0] ?? (bare && `https://${bare}`);
+  if (!found) return null;
+  const link = found.replace(/[.,!?]+$/, '');
+  // A bracket at the end belongs to the text around the link, unless one opens within it.
+  return link.includes('(') ? link : link.replace(/[).,!?]+$/, '');
+}
+
+/**
+ * Two finds of one post are the same thing. A post read twice gives the same
+ * place, but the title is worded anew every time, so the title only decides
+ * where no place was named.
+ */
+export function sameFind(a: { title: string; place: string | null }, b: { title: string; place: string | null }): boolean {
+  const plain = (s: string) => s.trim().toLowerCase();
+  return a.place && b.place ? plain(a.place) === plain(b.place) : plain(a.title) === plain(b.title);
 }

@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../../../constants/colors';
-import { Typography, FontSize } from '../../../constants/typography';
+import { Typography } from '../../../constants/typography';
 import { getJourneyDocument, getJourneyTravellers, getJourneyWithLegs, travellerLabel, JourneyDocument } from '../../../lib/database';
-import { documentExists, kindMeta } from '../../../lib/documents';
+import { canChangeDocument, documentExists, kindMeta } from '../../../lib/documents';
+import { StatusChip } from '../../../components/SheetRows';
 import { FileViewer, shareFile } from '../../../components/FileViewer';
 import { deleteDocumentEverywhere } from '../../../lib/documentSync';
 import { reportError } from '../../../lib/monitoring';
@@ -19,8 +20,9 @@ import { travellerName } from '../../../lib/i18n/translate';
 import { useAuth } from '../../../hooks/useAuth';
 
 /**
- * One document of a trip, full screen (components/FileViewer.tsx), with whose
- * it is, sharing and deleting.
+ * One document of a trip, full screen (components/FileViewer.tsx). Below it
+ * what it is, whose, and the plain words at the end, as on the other things
+ * of a trip. A receipt has no "Edit": its name and kind are the expense's.
  */
 export default function DocumentScreen() {
   const { t } = useTranslation();
@@ -29,31 +31,42 @@ export default function DocumentScreen() {
   const params = useLocalSearchParams<{ id: string }>();
   const [doc, setDoc] = useState<JourneyDocument | null>(null);
   const [owner, setOwner] = useState<string | null>(null);
-  // On a friend's trip only what you added yourself: the rules refuse the rest, and it came back with the next sync.
-  const [canDelete, setCanDelete] = useState(false);
+  const [canChange, setCanChange] = useState(false);
   const [missing, setMissing] = useState(false);
   // No such document (a made-up id, or deleted meanwhile): the screen showed
   // an empty page with working share and delete buttons.
   const [gone, setGone] = useState(!Number.isFinite(Number(params.id)));
 
-  useEffect(() => {
+  // On every focus: the form that edits it lies over this page.
+  useFocusEffect(useCallback(() => {
     if (!Number.isFinite(Number(params.id))) return;
-    getJourneyDocument(Number(params.id)).then(async (d) => {
-      setDoc(d);
+    let left = false;
+    (async () => {
+      const d = await getJourneyDocument(Number(params.id));
+      if (left) return;
       if (!d) {
         setGone(true);
         return;
       }
-      if (!documentExists(d.file_name)) setMissing(true);
+      setDoc(d);
+      setMissing(!documentExists(d.file_name));
       const [travellers, journey] = await Promise.all([getJourneyTravellers(d.journey_id), getJourneyWithLegs(d.journey_id)]);
-      setCanDelete(!journey?.shared_owner_uid || !d.uploader_uid || d.uploader_uid === uid);
+      if (left) return;
+      setCanChange(canChangeDocument(d, journey, uid));
       const holder = travellers.find((tv) => tv.id === d.traveller_id);
       setOwner(holder ? travellerName(travellerLabel(holder, uid, journey)) : travellers.length > 1 && !d.former_traveller ? t('documents.everyone') : null);
-    });
-  }, [params.id, uid, t]);
+    })();
+    return () => { left = true; };
+  }, [params.id, uid, t]));
 
   const share = () => {
     if (doc) shareFile(doc.file_name, doc.mime);
+  };
+
+  const edit = () => {
+    if (!doc) return;
+    Haptics.selectionAsync();
+    router.push({ pathname: '/(tabs)/(plans)/add-document', params: { journeyId: String(doc.journey_id), id: String(doc.id) } });
   };
 
   const remove = () => {
@@ -94,30 +107,34 @@ export default function DocumentScreen() {
         options={{
           title: doc?.title ?? '',
           headerRight: () => (
-            <View style={styles.headerActions}>
-              <Pressable onPress={share} hitSlop={8} disabled={!doc || missing} accessibilityRole="button" accessibilityLabel={t('document.shareDocument')}>
-                <Ionicons name="share-outline" size={22} color={Colors.text} />
-              </Pressable>
-              {canDelete && (
-                <Pressable onPress={remove} hitSlop={8} disabled={!doc} accessibilityRole="button" accessibilityLabel={t('document.deleteDocument')}>
-                  <Ionicons name="trash-outline" size={21} color={Colors.error} />
-                </Pressable>
-              )}
-            </View>
+            <Pressable onPress={share} hitSlop={8} disabled={!doc || missing} accessibilityRole="button" accessibilityLabel={t('document.shareDocument')}>
+              <Ionicons name="share-outline" size={22} color={Colors.text} />
+            </Pressable>
           ),
         }}
       />
       <View style={styles.container}>
         {doc && <FileViewer fileName={doc.file_name} mime={doc.mime} missing={missing} />}
-        {doc && meta && !missing && (
-          <View style={styles.caption}>
-            <View style={[styles.kindPill, { backgroundColor: meta.color }]}>
-              <Ionicons name={meta.icon} size={12} color="#fff" />
-              <Text style={styles.kindPillText}>{t(`docKind.${doc.kind}Short`)}</Text>
+        {doc && meta && (
+          <View style={styles.foot}>
+            <View style={styles.caption}>
+              <StatusChip icon={meta.icon} label={t(`docKind.${meta.kind}Short`)} />
+              <Text style={styles.captionText} numberOfLines={1}>
+                {owner ? `${owner} · ` : ''}{t('document.addedCaption', { date: parseSyncStamp(doc.created_at).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' }) })}
+              </Text>
             </View>
-            <Text style={styles.captionText} numberOfLines={1}>
-              {owner ? `${owner} · ` : ''}{t('document.addedCaption', { date: parseSyncStamp(doc.created_at).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' }) })}
-            </Text>
+            {canChange && (
+              <View style={styles.actions}>
+                {!meta.hidden && (
+                  <TouchableOpacity onPress={edit} activeOpacity={0.5} hitSlop={8} accessibilityRole="button">
+                    <Text style={styles.editText}>{t('common.edit')}</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity onPress={remove} activeOpacity={0.5} hitSlop={8} accessibilityRole="button">
+                  <Text style={styles.deleteText}>{t('common.delete')}</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         )}
       </View>
@@ -127,24 +144,17 @@ export default function DocumentScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  // Clears the floating tab bar.
+  foot: { paddingTop: 12, paddingBottom: 96 },
   caption: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    paddingTop: 12,
-    // Clears the floating tab bar.
-    paddingBottom: 96,
+    paddingHorizontal: 16,
   },
-  kindPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderRadius: 999,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-  },
-  kindPillText: { fontSize: FontSize.caption2, fontWeight: '700', color: '#fff', letterSpacing: 0.2 },
-  captionText: { ...Typography.bodySmall, color: Colors.textSecondary },
+  captionText: { ...Typography.bodySmall, color: Colors.textSecondary, flexShrink: 1 },
+  actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, paddingVertical: 14 },
+  editText: { ...Typography.bodyMedium, fontWeight: '600' },
+  deleteText: { ...Typography.bodyMedium, color: Colors.error },
 });

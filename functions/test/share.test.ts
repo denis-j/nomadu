@@ -5,10 +5,11 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 
 import { Timestamp, __get, __reset, __seed, getFirestore } from './fakeFirestore';
-import { __storageDeleted, __storageReset } from './fakeStorage';
+import { __storageDeleted, __storageReset, __storageFile } from './fakeStorage';
 import { memberTravellerId } from '../../lib/members';
-import { forgetUser, join, leave, mergeLegs, mirrorOf, newCode, refreshMirror, refreshMirrorStay, preview, removeMember, setMemberCanEdit, share, sharePage, sharePageHtml, spreadProfile, unshare, updateShared, updateSharedStay } from '../src/share';
-import { isTripFile, staleFile } from '../src/documentFiles';
+import { mergeLegs } from '../../lib/tripMerge';
+import { forgetUser, join, leave, mirrorOf, newCode, refreshMirror, refreshMirrorExpense, refreshMirrorStay, preview, removeMember, setMemberCanEdit, share, sharePage, sharePageHtml, spreadProfile, unshare, updateShared, updateSharedExpenseFor, updateSharedStay } from '../src/share';
+import { isTripFile, movesFile, sharedDocumentFiles, staleFiles } from '../src/documentFiles';
 
 const LEGS = [
   { sync_id: 's1', city: 'Hanoi', country: 'Vietnam', country_code: 'VN', start_date: '2026-11-01', end_date: '2026-11-04', transport: 'flight', notes: null, sort_order: 0 },
@@ -290,12 +291,50 @@ describe('who a journey id belongs to', () => {
 });
 
 describe('files of shared documents', () => {
-  test('a deleted record or a new path frees the old file, nothing else does', () => {
-    const rec = { path: 'shared/j1/owner/all/d1.jpg', title: 'Passport' };
-    assert.equal(staleFile(rec, undefined, 'j1'), 'shared/j1/owner/all/d1.jpg');
-    assert.equal(staleFile(rec, { ...rec, path: 'shared/j1/owner/u/anna/d1.jpg' }, 'j1'), 'shared/j1/owner/all/d1.jpg');
-    assert.equal(staleFile(rec, { ...rec, title: 'Renamed' }, 'j1'), null);
-    assert.equal(staleFile(undefined, rec, 'j1'), null);
+  const ALL = 'shared/j1/owner/all/d1.jpg';
+  const BENS = 'shared/j1/owner/u/ben/d1.jpg';
+  const at = (time: string) => `2027-01-01T${time}:00.000Z`;
+  const change = (before: object | undefined, after: object | undefined, time: string) => sharedDocumentFiles.run({
+    params: { journeyId: 'j1', docId: 'd1' },
+    time: at(time),
+    data: { before: { data: () => before }, after: { data: () => after, ref: getFirestore().doc('shared_journeys/j1/documents/d1') } },
+  } as unknown as Parameters<typeof sharedDocumentFiles.run>[0]);
+
+  test('a record that comes, goes or moves is looked after, a new name is not', () => {
+    const rec = { path: ALL, title: 'Passport' };
+    assert.equal(movesFile(rec, undefined), true);
+    assert.equal(movesFile(undefined, rec), true);
+    assert.equal(movesFile(rec, { ...rec, path: BENS }), true);
+    assert.equal(movesFile(rec, { ...rec, title: 'Renamed' }), false);
+  });
+  test('every other file of the document goes, one that is only just coming stays', () => {
+    const files = [
+      { name: ALL, created: 1 },
+      { name: BENS, created: 2 },
+      { name: 'shared/j1/owner/u/cara/d1.jpg', created: 9 },
+      { name: 'shared/j1/owner/all/d10.jpg', created: 1 },
+      { name: 'shared/j2/owner/all/d1.jpg', created: 1 },
+    ];
+    assert.deepEqual(staleFiles(files, 'd1', 'j1', BENS, 5), [ALL]);
+    assert.deepEqual(staleFiles(files, 'd1', 'j1', undefined, 5), [ALL, BENS]);
+  });
+  test('given to somebody and back before the function ran, the file is needed again', async () => {
+    const ref = getFirestore().doc('shared_journeys/j1/documents/d1');
+    __storageFile(ALL, at('10:00'));
+    __storageFile(BENS, at('10:01'));
+    await ref.set({ path: ALL });
+    await change({ path: ALL }, { path: BENS }, '10:02');
+    assert.deepEqual(__storageDeleted(), [BENS]);
+    await ref.set({ path: BENS });
+    await change({ path: ALL }, { path: BENS }, '10:03');
+    assert.deepEqual(__storageDeleted(), [BENS, ALL]);
+  });
+  test('the file of an upload that was overtaken goes with the first record', async () => {
+    __storageFile(ALL, at('10:00'));
+    __storageFile(BENS, at('10:01'));
+    await getFirestore().doc('shared_journeys/j1/documents/d1').set({ path: BENS });
+    await change(undefined, { path: BENS }, '10:02');
+    assert.deepEqual(__storageDeleted(), [ALL]);
   });
   test('only files of that trip, whatever a record claims', () => {
     assert.equal(isTripFile('shared/j1/owner/all/d1.jpg', 'j1'), true);
@@ -444,6 +483,67 @@ describe('friends who plan along', () => {
     assert.equal((__get('shared_journeys/j1')! as any).accommodations.s1.options[0].name, 'Hanoi Loft');
     assert.deepEqual(await updateSharedStay('anna', { journeyId: 'j1', plan: { ...plan, updated_at: '2026-09-01T10:00:00Z' } }), { ok: false, stale: true });
   });
+
+  test('two places added at the same time are both kept, when the edit says what it started from', async () => {
+    await sharedWithAnna();
+    await setMemberCanEdit('owner', { journeyId: 'j1', memberUid: 'anna', canEdit: true });
+    const base = { stop_id: 's1', status: 'options', check_in: '2026-11-01', check_out: '2026-11-04', options: [{ id: 'o1', name: 'Hanoi Loft' }] };
+    // Saved by the owner while Anna was without a connection, and later than her edit.
+    __seed('users/owner/accommodations/s1', { ...base, journey_id: 'j1', options: [...base.options, { id: 'o2', name: 'Old Quarter' }], updated_at: Timestamp.fromDate(new Date('2026-09-03T10:00:00Z')) });
+    const plan = { ...base, options: [...base.options, { id: 'o3', name: 'Lake View' }], updated_at: '2026-09-02T10:00:00Z' };
+    assert.deepEqual(await updateSharedStay('anna', { journeyId: 'j1', plan, base }), { ok: true, stale: false });
+    const own = __get('users/owner/accommodations/s1')! as any;
+    assert.deepEqual(own.options.map((o: any) => o.id).sort(), ['o1', 'o2', 'o3']);
+    assert.ok(own.updated_at.toMillis() > Date.parse('2026-09-03T10:00:00Z'));
+    assert.equal((__get('shared_journeys/j1')! as any).accommodations.s1.options.length, 3);
+  });
+
+  test('a receipt goes with its expense, and with the next receipt, whoever added it', async () => {
+    await sharedWithAnna();
+    await setMemberCanEdit('owner', { journeyId: 'j1', memberUid: 'anna', canEdit: true });
+    const expense = { id: 'e1', title: 'Dinner', amount: 42, currency: 'EUR', category: 'food', date: '2026-11-02', paid_by: null, shares: [], receipt_document_id: 'r1', source: 'receipt' };
+    const receipts = () => ['r1', 'r2'].map((id) => !!__get(`shared_journeys/j1/documents/${id}`));
+    __seed('users/owner/expenses/e1', { ...expense, journey_id: 'j1', stop_id: null, deleted: false, updated_at: Timestamp.fromDate(new Date('2026-09-01T10:00:00Z')) });
+    __seed('shared_journeys/j1/documents/r1', { kind: 'receipt', uploader_uid: 'owner' });
+    __seed('shared_journeys/j1/documents/r2', { kind: 'receipt', uploader_uid: 'anna' });
+    await updateSharedExpenseFor('anna', { journeyId: 'j1', expense: { ...expense, title: 'Pho', updated_at: '2026-09-02T10:00:00Z' } });
+    assert.deepEqual(receipts(), [true, true]);
+    await updateSharedExpenseFor('anna', { journeyId: 'j1', expense: { ...expense, receipt_document_id: 'r2', updated_at: '2026-09-03T10:00:00Z' } });
+    assert.deepEqual(receipts(), [false, true]);
+    await updateSharedExpenseFor('anna', { journeyId: 'j1', expense: { ...expense, receipt_document_id: 'r2', deleted: true, updated_at: '2026-09-04T10:00:00Z' } });
+    assert.deepEqual(receipts(), [false, false]);
+  });
+
+  test('events that arrive in the wrong order leave the mirror with what the owner has now', async () => {
+    await sharedWithAnna();
+    const now = { title: 'Dinner', amount: 50, currency: 'EUR', category: 'food', date: '2026-11-02', paid_by: null, shares: [], journey_id: 'j1', stop_id: null, deleted: false, updated_at: Timestamp.fromDate(new Date('2026-09-02T10:00:00Z')) };
+    __seed('users/owner/expenses/e1', now);
+    await refreshMirrorExpense('owner', 'e1', now);
+    await refreshMirrorExpense('owner', 'e1', { ...now, amount: 40, updated_at: Timestamp.fromDate(new Date('2026-09-01T10:00:00Z')) });
+    assert.equal((__get('shared_journeys/j1')! as any).expenses.e1.amount, 50);
+  });
+
+  test('who leaves and comes back is the person they were, also after the sharing was stopped in between', async () => {
+    const travellers = [{ sync_id: 't1', name: 'You', sort_order: 0 }, { sync_id: 'typed', name: 'Anna', sort_order: 1 }];
+    __seed('users/owner/journeys/j1', { ...(__get('users/owner/journeys/j1') as object), travellers });
+    const rowOfAnna = () => (__get('users/owner/journeys/j1')! as any).travellers.find((t: any) => t.uid === 'anna')?.sync_id;
+    const { code } = await share('owner', { journeyId: 'j1' });
+    await join('anna', { code });
+    assert.equal(rowOfAnna(), 'typed');
+    // The mirror follows the owner's trip, as the trigger does it.
+    await refreshMirror('owner', 'j1', __get('users/owner/journeys/j1')!);
+    const { code: next } = await removeMember('owner', { journeyId: 'j1', memberUid: 'anna' });
+    assert.equal(rowOfAnna(), undefined);
+    await join('anna', { code: next, name: 'Anna B' });
+    assert.equal(rowOfAnna(), 'typed');
+    assert.equal((__get('shared_journeys/j1')! as any).members.anna.traveller_id, 'typed');
+    await refreshMirror('owner', 'j1', __get('users/owner/journeys/j1')!);
+    // Sharing stopped while Anna is on the trip: the owner's phone takes the row off, and its next edit sends that.
+    await unshare('owner', { journeyId: 'j1' });
+    __seed('users/owner/journeys/j1', { ...(__get('users/owner/journeys/j1') as object), travellers: travellers.slice(0, 1) });
+    await join('anna', { code: (await share('owner', { journeyId: 'j1' })).code });
+    assert.equal(rowOfAnna(), 'typed');
+  });
 });
 
 describe('a member\'s edit, merged into the owner\'s trip', () => {
@@ -481,6 +581,34 @@ describe('a member\'s edit, merged into the owner\'s trip', () => {
     // Saigon was added after Hue, so it stays right after Hue.
     const merged = mergeLegs([H, U], [U, H], [H, U, SG]);
     assert.deepEqual(cities(merged), ['Hue', 'Saigon', 'Hanoi']);
+  });
+
+  test('a stop that only moved along is no edit of it: a longer stay there is kept', () => {
+    // Here Hanoi got a day longer, which moved Hue and Da Nang; there Da Nang got three more days.
+    const mine = [{ ...H, end_date: '2026-11-05' }, { ...U, start_date: '2026-11-06', end_date: '2026-11-08' }, { ...DN, start_date: '2026-11-09', end_date: '2026-11-11' }];
+    const merged = mergeLegs([H, U, DN], mine, [H, U, { ...DN, end_date: '2026-11-13' }]);
+    assert.deepEqual(merged.map((l) => [l.start_date, l.end_date]), [
+      ['2026-11-01', '2026-11-05'],
+      ['2026-11-06', '2026-11-08'],
+      ['2026-11-09', '2026-11-14'],
+    ]);
+    assert.equal('days' in merged[0], false);
+  });
+
+  test('the whole trip moved here, one stop longer there', () => {
+    const mine = [{ ...H, start_date: '2026-12-01', end_date: '2026-12-04' }, { ...U, start_date: '2026-12-05', end_date: '2026-12-07' }];
+    const merged = mergeLegs([H, U], mine, [{ ...H, end_date: '2026-11-06' }, { ...U, start_date: '2026-11-07', end_date: '2026-11-09' }]);
+    assert.deepEqual(merged.map((l) => [l.start_date, l.end_date]), [['2026-12-01', '2026-12-06'], ['2026-12-07', '2026-12-09']]);
+  });
+
+  test('the merged trip is newer than what it replaces, also when that came from a clock that runs ahead', async () => {
+    await editor();
+    const ahead = new Date(Date.now() + 600_000);
+    __seed('users/owner/journeys/j1', { ...(__get('users/owner/journeys/j1') as object), updated_at: Timestamp.fromDate(ahead) });
+    await updateShared('anna', { journeyId: 'j1', legs: [H, U, DN], base: { title: 'Vietnam', legs: [H, U] }, updatedAt: '2026-09-02T10:00:00Z' });
+    const own = __get('users/owner/journeys/j1')! as any;
+    assert.deepEqual(cities(own.legs), ['Hanoi', 'Hue', 'Da Nang']);
+    assert.ok(own.updated_at.toMillis() > ahead.getTime());
   });
 
   test('the dates are chained again from the first stop', () => {

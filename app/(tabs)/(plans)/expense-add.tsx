@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
@@ -7,28 +7,33 @@ import { FormScrollView } from '../../../components/FormScrollView';
 import { Calendar, type DateData } from '../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount } from '../../../components/accommodationForm';
-import { GlassPill } from '../../../components/GlassPill';
+import { Face } from '../../../components/expenses/Face';
 import { MissingRoute } from '../../../components/MissingRoute';
+import { PillRow } from '../../../components/PillRow';
+import { StopPick } from '../../../components/StopPick';
 import { Card, ChoiceRow, Hint, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
 import { useTravellerPeople } from '../../../hooks/useExpenses';
 import { readReceipt } from '../../../lib/ai';
 import { currencyForCountry } from '../../../lib/currencies';
-import { getJourneyWithLegs, travellerLabel, type JourneyLeg, type JourneyTraveller } from '../../../lib/database';
+import { getJourneyWithLegs, travellerLabel, type JourneyDocument, type JourneyLeg, type JourneyTraveller } from '../../../lib/database';
 import { formatDay, toYmd } from '../../../lib/days';
 import { addExpense, getExpense, getExpensesForJourney, updateExpense, type LocalExpense } from '../../../lib/expenses';
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_ICONS,
+  betweenPeople,
   equalShares,
   formatAmount,
   guessCategory,
   isEqualSplit,
   keptShares,
+  pickedStop,
   stopIdForDate,
   type ExpenseCategory,
 } from '../../../lib/expenseModel';
+import { stayExpenseId } from '../../../lib/paidStays';
 import { consumePendingReceipt, fileReceipt, receiptImageUri, removeReceipt, type PickedReceipt, pickReceipt } from '../../../lib/receipts';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
@@ -47,7 +52,21 @@ type Params = {
   title?: string;
   /** '1' when a receipt was photographed on the page and waits in lib/receipts. */
   receipt?: string;
+  /** A paid stay taken over from the page: its stop's sync id, with `title`, `amount` and `currency` to start from. */
+  stay?: string;
+  /** A plain number: "1040.5". */
+  amount?: string;
+  currency?: string;
 };
+
+/** What a new expense starts with. */
+interface Start {
+  title: string;
+  amount: number | null;
+  currency: string;
+  /** The stop of the stay it is for. */
+  stay: string | null;
+}
 
 const CALENDAR_THEME = {
   calendarBackground: 'transparent',
@@ -61,10 +80,10 @@ const CALENDAR_THEME = {
 };
 
 /**
- * An expense, as a form like the others: how much and for what, who paid,
- * who shares, when, what kind, the receipt, notes. Saved with the
- * checkmark. A receipt photographed first is read, and what it says is
- * filled in before the form shows.
+ * An expense, as a form like the others: amount and name, the day and the
+ * stop, the kind, who paid and who shares (not for somebody alone), the
+ * receipt, notes. Saved with the checkmark. A receipt photographed first is
+ * read, and what it says is filled in.
  */
 export default function ExpenseAddSheet() {
   const { t } = useTranslation();
@@ -97,7 +116,7 @@ export default function ExpenseAddSheet() {
       journeySyncId={params.journeySyncId}
       legs={legs}
       existing={existing}
-      startTitle={params.title ?? ''}
+      start={{ title: params.title ?? '', amount: Number(params.amount) || null, currency: params.currency ?? '', stay: params.stay ?? null }}
       pendingReceipt={params.receipt === '1'}
       lastCurrency={lastCurrency}
       people={people}
@@ -110,7 +129,7 @@ function Form({
   journeySyncId,
   legs,
   existing,
-  startTitle,
+  start,
   pendingReceipt,
   lastCurrency,
   people,
@@ -119,36 +138,43 @@ function Form({
   journeySyncId: string;
   legs: JourneyLeg[];
   existing: LocalExpense | null;
-  startTitle: string;
+  start: Start;
   pendingReceipt: boolean;
   lastCurrency: string | null;
   people: ReturnType<typeof useTravellerPeople>;
 }) {
   const { t } = useTranslation();
-  const { travellers, documents, uid, owner, meId, travellerIds, nameOf } = people;
+  const { travellers, documents, uid, owner, meId, travellerIds, nameOf, people: faces } = people;
   const today = toYmd(new Date());
   const stops = useMemo(() => legs.map((l) => ({ id: l.sync_id, start_date: l.start_date, end_date: l.end_date })), [legs]);
   const here = legs.find((l) => l.start_date <= today && today <= l.end_date) ?? legs[0];
   const suggested = existing?.currency ?? lastCurrency ?? currencyForCountry(here?.country_code) ?? 'EUR';
 
   const [picked, setPicked] = useState<PickedReceipt | null>(() => (pendingReceipt ? consumePendingReceipt() : null));
-  const [amount, setAmount] = useState(amountText(existing?.amount ?? null));
-  const [currency, setCurrency] = useState(existing?.currency ?? '');
-  const [title, setTitle] = useState(existing?.title ?? startTitle);
-  const [paidBy, setPaidBy] = useState<string | null>(existing ? existing.paid_by : meId);
+  const [amount, setAmount] = useState(amountText(existing?.amount ?? start.amount));
+  const [currency, setCurrency] = useState(existing?.currency ?? start.currency);
+  const [title, setTitle] = useState(existing?.title ?? start.title);
+  // Who books a stay on a friend's trip is seldom the one who takes it over here: asked, not guessed.
+  const askPayer = !existing && !!start.stay && !!owner && betweenPeople(travellerIds, []);
+  const [paidBy, setPaidBy] = useState<string | null>(existing ? existing.paid_by : askPayer ? null : meId);
   const [among, setAmong] = useState<Set<string>>(() => new Set(existing ? existing.shares.map((s) => s.traveller_id) : travellerIds));
   const [date, setDate] = useState(existing?.date ?? today);
   const [pickingDate, setPickingDate] = useState(false);
-  const [category, setCategory] = useState<ExpenseCategory>(existing?.category ?? 'other');
-  const [kindTouched, setKindTouched] = useState(!!existing);
+  // The stop goes with the day until somebody picks one.
+  const [stopPicked, setStopPicked] = useState<string | null | undefined>(() => (existing ? pickedStop(existing, stops) : start.stay ?? undefined));
+  const stopId = stopPicked === undefined ? stopIdForDate(stops, date) : stopPicked;
+  const [category, setCategory] = useState<ExpenseCategory>(existing?.category ?? (start.stay ? 'stay' : 'other'));
+  const [kindTouched, setKindTouched] = useState(!!existing || !!start.stay);
+  // Chosen by hand, also while a receipt is being read: the answer leaves it alone.
+  const byHand = useRef({ date: false, kind: false });
   const [notes, setNotes] = useState(existing?.notes ?? '');
   const [dropReceipt, setDropReceipt] = useState(false);
   const [reading, setReading] = useState(false);
   const [saving, setSaving] = useState(false);
   // The currency only counts with an amount, the kind once it no longer follows the title.
-  // A receipt or words from the page count from the start: they are nowhere else any more.
+  // A receipt or words from the page count from the start: they are nowhere else any more. A stay is still offered there.
   const close = useDiscardGuard(
-    useChanged([amount, amount && currency, title, paidBy, [...among].sort(), date, kindTouched && category, notes, dropReceipt]) || !!picked || !!startTitle,
+    useChanged([amount, amount && currency, title, paidBy, [...among].sort(), date, stopId, kindTouched && category, notes, dropReceipt]) || !!picked || (!!start.title && !start.stay),
     { saving },
   );
 
@@ -170,15 +196,18 @@ function Form({
         setAmount((v) => v.trim() || amountText(r.amount));
         if (r.currency) setCurrency((v) => v || r.currency!);
         if (r.title) setTitle((v) => v.trim() || r.title!);
-        if (r.date && r.date <= today) setDate(r.date);
-        if (r.category && (EXPENSE_CATEGORIES as readonly string[]).includes(r.category)) {
+        if (r.date && r.date <= today && !byHand.current.date) setDate(r.date);
+        if (r.category && !byHand.current.kind && (EXPENSE_CATEGORIES as readonly string[]).includes(r.category)) {
           setCategory(r.category as ExpenseCategory);
           setKindTouched(true);
         }
       })
       .catch((err: any) => { if (!cancelled) showToast(errorText(err, t('expenses.couldNotReadReceipt')), 'error'); })
       .finally(() => { if (!cancelled) setReading(false); });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      setReading(false);
+    };
     // once, for the picture that came with the form
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked?.uri]);
@@ -228,13 +257,18 @@ function Form({
 
   const save = async () => {
     if (saving || !amountOk) return;
+    if (askPayer && !paidBy) {
+      showToast(t('expenses.sayWhoPaid'), 'error');
+      return;
+    }
     setSaving(true);
+    let filed: JourneyDocument | null = null;
     try {
       const name = title.trim() || t(`expenseCat.${category}`);
       let receiptId = existing?.receipt_document_id ?? null;
       if (picked) {
-        const doc = await fileReceipt(journeyId, name, picked, uid);
-        receiptId = doc.sync_id;
+        filed = await fileReceipt(journeyId, name, picked, uid);
+        receiptId = filed.sync_id;
       } else if (dropReceipt) {
         receiptId = null;
       }
@@ -250,12 +284,11 @@ function Form({
         receipt_document_id: receiptId,
         ...(picked && { source: 'receipt' as const }),
       };
-      const stop = stopIdForDate(stops, date);
       if (existing) {
-        await updateExpense(existing.id, input, date !== existing.date ? stop : undefined);
+        await updateExpense(existing.id, input, stopId);
         if (existingReceipt && (picked || dropReceipt)) await removeReceipt(existingReceipt, journeySyncId);
       } else {
-        await addExpense(journeySyncId, stop, { ...input, source: picked ? 'receipt' : 'manual' });
+        await addExpense(journeySyncId, stopId, { ...input, source: picked ? 'receipt' : 'manual' }, start.stay ? stayExpenseId(start.stay) : undefined);
         track({ name: 'expense_added', props: { source: picked ? 'receipt' : 'form' } });
       }
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -263,12 +296,17 @@ function Form({
       showToast(t('plans.saved'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
+      // Without its expense nobody sees the receipt again, and the next try files it anew.
+      if (filed) await removeReceipt(filed, journeySyncId).catch(() => {});
       setSaving(false);
     }
   };
 
   const label = (t: JourneyTraveller) => travellerName(travellerLabel(t, uid, owner));
   const listed = travellers.filter((t) => t.sync_id);
+  const alone = !betweenPeople(travellerIds, existing ? [existing] : []);
+  // Who paid may have left the trip since, and is still the one who did.
+  const formerPayer = existing?.paid_by && !travellerIds.includes(existing.paid_by) ? existing.paid_by : null;
 
   return (
     <>
@@ -279,10 +317,9 @@ function Form({
         }}
       />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
-        <SectionLabel>{t('expenses.howMuch')}</SectionLabel>
         <Card>
           <MoneyRow label={t('expenses.amount')} amount={amount} currency={currency} suggested={suggested} onCommit={(a, c) => { setAmount(a); setCurrency(c); }} live />
-          <TextRow label={t('expenses.forLabel')} value={title} onCommit={setTitle} live autoCapitalize="sentences" last />
+          <TextRow label={t('expenses.namePlaceholder')} value={title} onCommit={setTitle} live autoCapitalize="sentences" last />
         </Card>
         {reading && (
           <View style={styles.reading}>
@@ -291,34 +328,11 @@ function Form({
           </View>
         )}
 
-        {listed.length > 0 && (
-          <>
-            <SectionLabel>{t('expenses.paidBy')}</SectionLabel>
-            <Card>
-              {listed.map((t, i) => (
-                <ChoiceRow key={t.sync_id} title={label(t)} selected={paidBy === t.sync_id} onPress={() => setPaidBy(t.sync_id)} last={i === listed.length - 1} />
-              ))}
-            </Card>
-
-            <SectionLabel>{t('expenses.splitAmong')}</SectionLabel>
-            <Card>
-              {listed.map((t, i) => (
-                <ChoiceRow key={t.sync_id} title={label(t)} selected={among.has(t.sync_id!)} onPress={() => toggle(t.sync_id!)} last={i === listed.length - 1 && former.length === 0} />
-              ))}
-              {former.map((id, i) => (
-                <ChoiceRow key={id} title={nameOf(id)} selected={among.has(id)} onPress={() => toggle(id)} last={i === former.length - 1} />
-              ))}
-            </Card>
-            <Hint>{among.size === 0 ? (paidBy === meId ? t('expenses.notSplitYours') : t('expenses.notSplitName', { name: nameOf(paidBy) })) : splitHint}</Hint>
-          </>
-        )}
-
-        <SectionLabel>{t('expenses.when')}</SectionLabel>
         <Card>
-          <Pressable style={styles.dateRow} onPress={() => { Haptics.selectionAsync(); setPickingDate((v) => !v); }}>
-            <Text style={styles.dateLabel}>{t('expenses.date')}</Text>
+          <Pressable style={styles.pickRow} onPress={() => { Haptics.selectionAsync(); setPickingDate((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: pickingDate }}>
+            <Text style={styles.pickLabel}>{t('expenses.date')}</Text>
             <View style={styles.dateRight}>
-              <Text style={styles.dateValue}>{date === today ? t('expenses.today') : formatDay(date)}</Text>
+              <Text style={styles.pickValue}>{date === today ? t('expenses.today') : formatDay(date)}</Text>
               <Ionicons name={pickingDate ? 'chevron-up' : 'chevron-down'} size={14} color={Colors.textTertiary} />
             </View>
           </Pressable>
@@ -330,30 +344,75 @@ function Form({
                   current={date}
                   maxDate={today}
                   markedDates={{ [date]: { selected: true, selectedColor: Colors.text } }}
-                  onDayPress={(day: DateData) => { Haptics.selectionAsync(); setDate(day.dateString); setPickingDate(false); }}
+                  onDayPress={(day: DateData) => { Haptics.selectionAsync(); byHand.current.date = true; setDate(day.dateString); setPickingDate(false); }}
                   theme={CALENDAR_THEME}
                 />
               </View>
             </>
           )}
+          {stops.some((s) => s.id) && (
+            <>
+              <View style={styles.separator} />
+              <View style={styles.pickRow}>
+                <Text style={styles.pickLabel}>{t('expenses.stop')}</Text>
+                <StopPick legs={legs} stopId={stopId} title={t('expenses.stop')} onPick={setStopPicked} textStyle={styles.pickValue} />
+              </View>
+            </>
+          )}
         </Card>
 
-        <SectionLabel>{t('expenses.whatKind')}</SectionLabel>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.kindsScroll} contentContainerStyle={styles.kinds} keyboardShouldPersistTaps="handled">
-          {EXPENSE_CATEGORIES.map((c) => {
-            const on = c === category;
-            return (
-              <GlassPill key={c} active={on} onPress={() => { Haptics.selectionAsync(); setCategory(c); setKindTouched(true); }}>
-                <View style={styles.pillInner}>
-                  <Ionicons name={EXPENSE_CATEGORY_ICONS[c] as keyof typeof Ionicons.glyphMap} size={14} color={on ? Colors.white : Colors.text} />
-                  <Text style={[styles.pillLabel, on && styles.pillLabelActive]}>{t(`expenseCat.${c}`)}</Text>
-                </View>
-              </GlassPill>
-            );
-          })}
-        </ScrollView>
+        <SectionLabel>{t('expenses.kind')}</SectionLabel>
+        <PillRow
+          bleed={visaFormStyles.content.padding}
+          options={EXPENSE_CATEGORIES.map((c) => ({
+            key: c,
+            label: t(`expenseCat.${c}`),
+            icon: EXPENSE_CATEGORY_ICONS[c] as keyof typeof Ionicons.glyphMap,
+            // Nothing is chosen yet while the name says nothing: the row opens at its start, not at "Other".
+            active: c === category && (kindTouched || c !== 'other'),
+            onPress: () => { byHand.current.kind = true; setCategory(c); setKindTouched(true); },
+          }))}
+        />
 
-        <SectionLabel>{t('expenses.receipt')}</SectionLabel>
+        {!alone && (
+          <>
+            <SectionLabel>{t('expenses.paidBy')}</SectionLabel>
+            <Card>
+              {listed.map((t, i) => (
+                <ChoiceRow
+                  key={t.sync_id}
+                  title={label(t)}
+                  leading={<Face person={faces.get(t.sync_id!)} />}
+                  selected={paidBy === t.sync_id}
+                  onPress={() => setPaidBy(t.sync_id)}
+                  last={i === listed.length - 1 && !formerPayer}
+                />
+              ))}
+              {formerPayer && (
+                <ChoiceRow title={nameOf(formerPayer)} leading={<Face person={null} />} selected={paidBy === formerPayer} onPress={() => setPaidBy(formerPayer)} last />
+              )}
+            </Card>
+
+            <SectionLabel>{t('expenses.splitAmong')}</SectionLabel>
+            <Card>
+              {listed.map((t, i) => (
+                <ChoiceRow
+                  key={t.sync_id}
+                  title={label(t)}
+                  leading={<Face person={faces.get(t.sync_id!)} />}
+                  selected={among.has(t.sync_id!)}
+                  onPress={() => toggle(t.sync_id!)}
+                  last={i === listed.length - 1 && former.length === 0}
+                />
+              ))}
+              {former.map((id, i) => (
+                <ChoiceRow key={id} title={nameOf(id)} leading={<Face person={null} />} selected={among.has(id)} onPress={() => toggle(id)} last={i === former.length - 1} />
+              ))}
+            </Card>
+            <Hint>{among.size === 0 ? (paidBy === meId ? t('expenses.notSplitYours') : t('expenses.notSplitName', { name: nameOf(paidBy) })) : splitHint}</Hint>
+          </>
+        )}
+
         {receiptUri ? (
           <Card>
             <View style={styles.pickedRow}>
@@ -368,14 +427,16 @@ function Form({
             </View>
           </Card>
         ) : (
-          <Card>
-            <SourceRow icon="camera-outline" title={t('expenses.takePhoto')} subtitle={t('expenses.billTicket')} onPress={() => addReceipt('camera')} />
-            <View style={styles.separator} />
-            <SourceRow icon="images-outline" title={t('expenses.fromPhotos')} subtitle={t('expenses.screenshotPhoto')} onPress={() => addReceipt('library')} />
-          </Card>
+          <>
+            <SectionLabel>{t('expenses.receipt')}</SectionLabel>
+            <Card>
+              <SourceRow icon="camera-outline" title={t('expenses.takePhoto')} subtitle={t('expenses.billTicket')} onPress={() => addReceipt('camera')} />
+              <View style={styles.separator} />
+              <SourceRow icon="images-outline" title={t('expenses.fromPhotos')} subtitle={t('expenses.screenshotPhoto')} onPress={() => addReceipt('library')} />
+            </Card>
+          </>
         )}
 
-        <SectionLabel>{t('expenses.notes')}</SectionLabel>
         <Card>
           <TextArea value={notes} onCommit={setNotes} live placeholder={t('expenses.notesPlaceholder')} last />
         </Card>
@@ -403,18 +464,12 @@ const styles = StyleSheet.create({
   reading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, marginTop: -6 },
   readingText: { ...Typography.bodySmall, color: Colors.textSecondary },
 
-  dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 16, gap: 12 },
-  dateLabel: { ...Typography.titleSmall, fontWeight: '500' },
+  pickRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 16, gap: 12 },
+  pickLabel: { ...Typography.titleSmall, fontWeight: '500' },
+  pickValue: { ...Typography.titleSmall, fontWeight: '500', fontVariant: ['tabular-nums'] },
   dateRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  dateValue: { ...Typography.titleSmall, fontWeight: '500', fontVariant: ['tabular-nums'] },
   calendar: { marginHorizontal: -12, paddingVertical: 4 },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0, 0, 0, 0.08)', marginHorizontal: -20 },
-
-  kindsScroll: { marginHorizontal: -20 },
-  kinds: { paddingHorizontal: 20, gap: 8 },
-  pillInner: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  pillLabel: { ...Typography.label, fontWeight: '600' },
-  pillLabelActive: { color: Colors.white },
 
   sourceRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, minHeight: 60 },
   pickedRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },

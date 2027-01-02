@@ -3,7 +3,7 @@ import { Share } from 'react-native';
 import { doc, getDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions } from './firebase';
-import { setJourneyShareCode, updateJourneyShareCodeBySyncId, type Journey } from './database';
+import { deleteJourneyTraveller, ensureSelfTraveller, setJourneyShareCode, updateJourneyShareCodeBySyncId, type Journey, type JourneyTraveller } from './database';
 import { pushJourneysToCloud } from './sync';
 import { localChanged } from './syncTrigger';
 
@@ -47,6 +47,9 @@ export function myName(): string {
 /** Owner: get (or make) the invite link for a trip and remember its code. */
 export async function shareJourney(journey: ShareableJourney): Promise<{ code: string; url: string }> {
   if (!journey.sync_id) throw new Error('This trip has not synced yet.');
+  // The friends split costs with everyone on the trip, and its owner was not
+  // on it before they had opened the documents or the expenses themselves.
+  if (auth.currentUser) await ensureSelfTraveller(journey.id, auth.currentUser.uid);
   // The server shares what is in the cloud, and a trip made a moment ago is
   // not there yet: the push after an edit waits a little.
   if (auth.currentUser) await pushJourneysToCloud(auth.currentUser.uid);
@@ -88,7 +91,7 @@ export async function joinJourney(code: string, name: string): Promise<{ journey
  * After sharing was stopped the friends are still travellers of the trip, but
  * no longer members: then there is nothing left to do on the server.
  */
-export async function removeMember(journeySyncId: string, memberUid: string): Promise<void> {
+async function removeMember(journeySyncId: string, memberUid: string): Promise<void> {
   const res = await call<{ journeyId: string; memberUid: string }, { ok: boolean; code?: string }>('removeJourneyMember')({ journeyId: journeySyncId, memberUid })
     .catch((err: { code?: string }) => {
       if (err?.code === 'functions/not-found') return null;
@@ -97,6 +100,12 @@ export async function removeMember(journeySyncId: string, memberUid: string): Pr
   if (!res) return;
   // The old invite code died with the removal; the one shown here must be the new one.
   if (res.data.code) await updateJourneyShareCodeBySyncId(journeySyncId, res.data.code);
+}
+
+/** Owner: a person off the trip. Somebody with an account loses access first; only off this phone's list, they were back with the next sync. */
+export async function removeFromTrip(journeySyncId: string | null | undefined, person: JourneyTraveller, uid: string | null): Promise<void> {
+  if (journeySyncId && person.uid && person.uid !== uid) await removeMember(journeySyncId, person.uid);
+  await deleteJourneyTraveller(person.id);
 }
 
 /** Owner: which members may plan along, as the shared trip says now. */

@@ -144,6 +144,16 @@ function RootNavigator() {
         }}
       />
       <Stack.Screen
+        name="landed/[id]"
+        options={{
+          headerShown: false,
+          presentation: 'formSheet',
+          sheetGrabberVisible: true,
+          sheetAllowedDetents: 'fitToContents',
+          contentStyle: { backgroundColor: sheetBackground },
+        }}
+      />
+      <Stack.Screen
         name="city/[key]"
         options={{
           headerShown: false,

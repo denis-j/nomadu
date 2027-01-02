@@ -1,25 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { Stack, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { ActivityRow } from '../../../components/activities/ActivityRow';
 import { CITY_SPAN, PLACE_SPAN, PinsMap, type MapPin } from '../../../components/activities/PinsMap';
-import { categoryIcon } from '../../../components/activities/visuals';
+import { ACTIVITIES_ICON, categoryIcon } from '../../../components/activities/visuals';
 import { Dropdown } from '../../../components/Dropdown';
 import { Flag } from '../../../components/Flag';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { PillRow, type PillOption } from '../../../components/PillRow';
+import { SectionHead } from '../../../components/SheetRows';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
 import { useJourneyActivities } from '../../../hooks/useActivities';
+import { useTrip } from '../../../hooks/useTrip';
 import { addActivity, type LocalActivity } from '../../../lib/activities';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { locateActivities } from '../../../lib/activityPlaces';
 import { suggestActivities, type ActivitySuggestion } from '../../../lib/ai';
-import { getJourneyWithLegs, type JourneyLeg, type JourneyWithLegs } from '../../../lib/database';
+import type { JourneyLeg } from '../../../lib/database';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { EmptyState } from '../../../components/EmptyState';
@@ -44,15 +46,10 @@ const PillShell = hasGlass ? GlassView : View;
 const GlassCard = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
-/** "Nov 6 – 13" inside a month, "Nov 28 – Dec 2" across one, as on the itinerary. */
-function fmtRange(start: string, end: string): string {
-  return formatDayRange(start, end);
-}
-
 /**
  * The things to do on a trip, on one page: a row of pills to narrow it to
  * a stop, the places on a map as on the stay's page (the stops themselves
- * while nothing is placed), then the activities as row cards, under a small
+ * while nothing is placed), then the activities as row cards, under the quiet
  * heading per stop while everything is shown. Below one stop's list sit the
  * ideas for that city, folded away until asked for, in the same dashed
  * cards the itinerary uses for a stop that is not there yet.
@@ -63,16 +60,8 @@ export default function ActivitiesScreen() {
   const router = useRouter();
   const nav = useNavigation();
   const journeyId = Number(params.journeyId);
-  const readOnly = params.readOnly === '1';
-  const [journey, setJourney] = useState<JourneyWithLegs | null | undefined>(undefined);
+  const { journey, legs, readOnly } = useTrip(journeyId, params.readOnly);
 
-  const loadJourney = useCallback(() => {
-    if (journeyId) getJourneyWithLegs(journeyId).then(setJourney);
-  }, [journeyId]);
-  useEffect(loadJourney, [loadJourney]);
-  useFocusEffect(loadJourney);
-
-  const legs = useMemo(() => journey?.legs ?? [], [journey]);
   const stopIds = useMemo(() => legs.map((l) => l.sync_id), [legs]);
   const { activities, byStop, unplaced, loaded, refresh } = useJourneyActivities(params.journeySyncId, stopIds);
 
@@ -192,7 +181,7 @@ export default function ActivitiesScreen() {
           <View style={styles.mapContainer}>
             <PinsMap pins={pins} singleSpan={placed.length ? PLACE_SPAN : CITY_SPAN} style={StyleSheet.absoluteFill} />
             <GlassCard {...glassProps} style={[styles.mapPlate, !hasGlass && styles.mapPlateFallback]}>
-              {filterLeg ? <Flag code={filterLeg.country_code} size={22} /> : <Ionicons name="sparkles-outline" size={18} color={Colors.text} />}
+              {filterLeg ? <Flag code={filterLeg.country_code} size={22} /> : <Ionicons name={ACTIVITIES_ICON} size={18} color={Colors.text} />}
               <Text style={styles.mapPlateText} numberOfLines={1}>{filterLeg ? filterLeg.city : journey.title}</Text>
             </GlassCard>
           </View>
@@ -213,16 +202,11 @@ export default function ActivitiesScreen() {
           groups.map((g) => (
             <View key={g.key} style={styles.group}>
               {headed && (
-                <Pressable
-                  onPress={() => { Haptics.selectionAsync(); setFilter(g.leg?.sync_id ?? 'unplaced'); }}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [styles.groupHead, pressed && { opacity: 0.6 }]}
-                >
-                  {g.leg ? <Flag code={g.leg.country_code} size={18} /> : <Ionicons name="pin-outline" size={16} color={Colors.textSecondary} />}
-                  <Text style={styles.groupTitle} numberOfLines={1}>{g.leg ? g.leg.city : t('activities.notPlaced')}</Text>
-                  <Text style={styles.groupMeta} numberOfLines={1}>{g.leg ? fmtRange(g.leg.start_date, g.leg.end_date) : ''}</Text>
-                  <Ionicons name="chevron-forward" size={14} color={Colors.textTertiary} />
-                </Pressable>
+                <SectionHead
+                  title={g.leg ? g.leg.city : t('activities.notPlaced')}
+                  leading={g.leg ? <Flag code={g.leg.country_code} size={18} /> : <Ionicons name="pin-outline" size={16} color={Colors.textSecondary} />}
+                  meta={g.leg ? formatDayRange(g.leg.start_date, g.leg.end_date) : undefined}
+                />
               )}
               <View style={styles.list}>
                 {g.items.map((a) => (
@@ -255,7 +239,7 @@ function Empty({ city, readOnly, owner, inline, onLink, onManual }: { city: stri
   return (
     <EmptyState
       inline={inline}
-      icons={[{ name: 'map', color: '#A6B4C2' }, { name: 'sparkles', color: '#4DC1FF' }, { name: 'restaurant', color: '#A6B4C2' }]}
+      icons={[{ name: 'map', color: '#A6B4C2' }, { name: 'compass', color: '#4DC1FF' }, { name: 'restaurant', color: '#A6B4C2' }]}
       title={city ? t('activities.nothingInCity', { city }) : t('activities.nothingPlanned')}
       subtitle={
         readOnly
@@ -447,11 +431,7 @@ const styles = StyleSheet.create({
   mapPlateText: { ...Typography.titleSmall, fontWeight: '600', flexShrink: 1 },
 
   group: { gap: 10 },
-  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
-  groupTitle: { ...Typography.sectionLabel, flexShrink: 1 },
-  groupMeta: { ...Typography.caption, color: Colors.textTertiary, flexGrow: 1, fontVariant: ['tabular-nums'] },
   list: { gap: 10 },
-
 
   // The ideas, headed like the itinerary's AI suggestions.
   ideas: { gap: 12 },

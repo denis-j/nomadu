@@ -13,7 +13,8 @@ import { Typography } from '../constants/typography';
 export function MissingRoute({ title, message }: { title: string; message: string }) {
   return (
     <>
-      <Stack.Screen options={{ title }} />
+      {/* What the page put there before the trip went away acts on nothing now. */}
+      <Stack.Screen options={{ title, headerRight: undefined }} />
       <View style={styles.wrap}>
         <Ionicons name="help-circle-outline" size={28} color={Colors.textTertiary} />
         <Text style={styles.text}>{message}</Text>

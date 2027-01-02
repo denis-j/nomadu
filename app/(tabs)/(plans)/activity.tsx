@@ -9,17 +9,17 @@ import { SOURCE_MARK, statusOptions, categoryIcon } from '../../../components/ac
 import { SectionLabel } from '../../../components/visaForm';
 import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
 import { StatRow, StatTile } from '../../../components/StatTile';
-import { Dropdown } from '../../../components/Dropdown';
+import { StopPick } from '../../../components/StopPick';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { deleteActivity, getActivity, moveActivity, setActivityStatus, type LocalActivity } from '../../../lib/activities';
 import { type ActivityStatus } from '../../../lib/activityModel';
 import { formatAmount } from '../../../lib/expenseModel';
-import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/database';
+import { useCloudRefresh } from '../../../hooks/useCloudRefresh';
+import { useTrip } from '../../../hooks/useTrip';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
-import { appLocale } from '../../../lib/i18n/locale';
 import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = { id: string; journeyId: string; readOnly?: string };
@@ -27,9 +27,6 @@ type Params = { id: string; journeyId: string; readOnly?: string };
 const hasGlass = isLiquidGlassAvailable();
 const GlassCard = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
-
-const NOT_PLACED = '__none__';
-const fmtShort = (ymd: string) => parseDate(ymd).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
 
 function mapsUrl(a: LocalActivity, city: string | undefined): string {
   const name = encodeURIComponent(a.place ?? a.title);
@@ -42,23 +39,23 @@ function mapsUrl(a: LocalActivity, city: string | undefined): string {
 
 /**
  * One thing to do, built exactly like a stop's sheet: the picture or the
- * map on top with a glass plate, the name centred under it, three tiles
- * (the status is a menu), a card of facts, the ways out, and the plain
- * words at the end. Nothing is edited here; "Edit" opens the form.
+ * map on top with a glass plate, the name centred under it, two tiles (the
+ * status is a menu) and a third for the price where there is one, a card of
+ * facts, the ways out, and the plain words at the end. Each fact stands here
+ * once. Nothing is edited here; "Edit" opens the form.
  */
 export default function ActivitySheet() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
   const router = useRouter();
-  const readOnly = params.readOnly === '1';
+  const { journey, legs, readOnly } = useTrip(Number(params.journeyId), params.readOnly);
   const [a, setA] = useState<LocalActivity | null | undefined>(undefined);
-  const [legs, setLegs] = useState<JourneyLeg[]>([]);
   const [failed, setFailed] = useState(false);
 
   const load = useCallback(() => {
     if (params.id) getActivity(params.id).then((x) => setA(x && !x.deleted ? x : null));
-    if (params.journeyId) getJourneyWithLegs(Number(params.journeyId)).then((j) => setLegs(j?.legs ?? []));
-  }, [params.id, params.journeyId]);
+  }, [params.id]);
+  useCloudRefresh(load);
   useFocusEffect(load);
 
   const apply = async (work: () => Promise<LocalActivity>, toast?: string) => {
@@ -70,15 +67,14 @@ export default function ActivitySheet() {
     }
   };
 
-  if (a === undefined) return <Stack.Screen options={{ headerShown: false }} />;
-  if (a === null) return <MissingRoute title={t('nav.thingsToDo')} message={t('activities.notHere')} />;
+  if (a === undefined || journey === undefined) return <Stack.Screen options={{ headerShown: false }} />;
+  if (a === null || journey === null) return <MissingRoute title={t('nav.thingsToDo')} message={t('activities.notHere')} />;
 
   const mark = SOURCE_MARK[a.source];
   const stop = legs.find((l) => l.sync_id === a.stop_id) ?? null;
   const picture = !!a.image_url && !failed;
   const located = a.latitude !== null && a.longitude !== null;
-  const where = [a.place && a.place !== a.title ? a.place : null, stop?.city].filter(Boolean).join(', ');
-  const stopValue = stop ? `${stop.city}, ${fmtShort(stop.start_date)} – ${fmtShort(stop.end_date)}` : t('activities.notPlacedYet');
+  const where = a.place && a.place !== a.title ? a.place : null;
   const website = a.url ? a.url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') : null;
 
   const edit = () => {
@@ -97,7 +93,12 @@ export default function ActivitySheet() {
         text: t('common.delete'),
         style: 'destructive',
         onPress: async () => {
-          await deleteActivity(a.id);
+          try {
+            await deleteActivity(a.id);
+          } catch (err) {
+            showToast(errorText(err, t('expenses.couldNotDelete')), 'error');
+            return;
+          }
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           router.back();
           showToast(t('activities.deleted'));
@@ -129,7 +130,7 @@ export default function ActivitySheet() {
           {where ? <Text style={styles.where}>{where}</Text> : null}
         </View>
 
-        {/* Three facts, the status one a menu. */}
+        {/* The facts, the status one a menu. */}
         <StatRow style={styles.statsRow}>
           <StatTile
             label={t('activities.status')}
@@ -141,46 +142,32 @@ export default function ActivitySheet() {
           <StatTile label={t('activities.kind')} value={t(`activityCat.${a.category}`)} icon={categoryIcon(a.category)} />
           {a.price !== null && a.currency ? (
             <StatTile label={t('activities.price')} value={a.price === 0 ? t('activities.free') : formatAmount(a.price)} unit={a.price === 0 ? undefined : a.currency} />
-          ) : (
-            <StatTile label={t('activities.stop')} value={stop?.city ?? t('activities.notPlaced')} />
-          )}
+          ) : null}
         </StatRow>
 
         <View style={styles.section}>
           <SectionLabel>{t('activities.details')}</SectionLabel>
           <DetailCard>
-            {readOnly ? (
-              <DetailRow icon="location-outline" label={t('activities.stop')} value={stopValue} />
-            ) : (
-              <DetailRow
-                icon="location-outline"
-                label={t('activities.stop')}
-                right={(
-                  <Dropdown
-                    right
-                    title={t('activities.moveTo')}
-                    value={a.stop_id ?? NOT_PLACED}
-                    options={[
-                      ...legs.filter((l) => l.sync_id).map((l) => ({ id: l.sync_id!, label: l.city, subtitle: `${fmtShort(l.start_date)} – ${fmtShort(l.end_date)}` })),
-                      { id: NOT_PLACED, label: t('activities.notPlacedYet') },
-                    ]}
-                    onPick={(id) => apply(() => moveActivity(a.id, id === NOT_PLACED ? null : id), t('activities.moved'))}
-                  >
-                    <View style={styles.pick}>
-                      <Text style={styles.pickText} numberOfLines={1}>{stopValue}</Text>
-                      <Ionicons name="chevron-expand" size={14} color={Colors.textTertiary} />
-                    </View>
-                  </Dropdown>
-                )}
-              />
-            )}
+            <DetailRow
+              icon="location-outline"
+              label={t('activities.stop')}
+              right={(
+                <StopPick
+                  legs={legs}
+                  stopId={a.stop_id}
+                  title={t('activities.moveTo')}
+                  onPick={readOnly || legs.length === 0 ? undefined : (id) => apply(() => moveActivity(a.id, id), t('activities.moved'))}
+                />
+              )}
+            />
             {a.address ? (
               <>
                 <DetailSeparator />
                 <DetailRow icon="map-outline" label={t('plans.address')} value={a.address} />
               </>
             ) : null}
-            {mark ? (
+            {/* With a post to open, the card below says where it is from. */}
+            {mark && !a.source_url ? (
               <>
                 <DetailSeparator />
                 <DetailRow icon={mark.icon} label={t('activities.from')} value={t(`source.${a.source}`)} />
@@ -197,9 +184,9 @@ export default function ActivitySheet() {
 
         {/* Ways out, the same cards a stop leads to its stay with. */}
         <View style={styles.section}>
-          <LinkCard icon="navigate-outline" title={t('activities.directions')} sub={a.place ?? a.address ?? stop?.city ?? t('activities.openInMaps')} onPress={() => Linking.openURL(mapsUrl(a, stop?.city))} />
+          <LinkCard icon="navigate-outline" title={t('activities.directions')} sub={t('activities.openInMaps')} onPress={() => Linking.openURL(mapsUrl(a, stop?.city))} />
           {a.source_url && mark ? (
-            <LinkCard icon={mark.icon} title={t('activities.openOnSource', { label: t(`source.${a.source}`) })} sub={t('activities.postItCameFrom')} onPress={() => Linking.openURL(a.source_url!)} />
+            <LinkCard icon={mark.icon} title={a.source === 'link' ? t('activities.openPage') : t('activities.openOnSource', { label: t(`source.${a.source}`) })} sub={t('activities.postItCameFrom')} onPress={() => Linking.openURL(a.source_url!)} />
           ) : null}
           {a.url ? (
             <LinkCard icon="globe-outline" title={t('activities.website')} sub={website ?? undefined} onPress={() => Linking.openURL(a.url!)} />
@@ -252,8 +239,6 @@ const styles = StyleSheet.create({
   where: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, marginTop: 2, textAlign: 'center' },
   statsRow: { marginHorizontal: 16, marginTop: 20 },
   section: { marginHorizontal: 16, marginTop: 16, gap: 10 },
-  pick: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
-  pickText: { ...Typography.bodySmall, fontSize: FontSize.subheadline, fontWeight: '500', flexShrink: 1 },
   actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, marginHorizontal: 16, marginTop: 24, paddingVertical: 14 },
   editText: { ...Typography.bodyMedium, fontWeight: '600' },
   deleteText: { ...Typography.bodyMedium, color: Colors.error },

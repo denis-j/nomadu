@@ -4,9 +4,8 @@ import type { RoutePoint } from './tripPhase';
  * Where a trip's stops land on a still map.
  *
  * The map under a finished route is a plain picture; the route is drawn over
- * it, so it can be curved, animated and share one look on posters, on the
- * trip page and in the landing moment. For that the picture's frame is worked
- * out here, in the web-mercator plane Apple and Google both draw in, with
+ * it, so it can be curved and share one look on posters and on the trip page.
+ * For that the picture's frame is worked out here, in the web-mercator plane Apple and Google both draw in, with
  * exactly the picture's proportions: then nothing is padded by the map and
  * the same sums give the position of every stop.
  */
@@ -113,8 +112,7 @@ const STEPS = 20;
 
 /**
  * The flown line: every leg a gentle arc, bowing to alternate sides. Points
- * rather than bezier commands, so its length is known (for drawing it bit by
- * bit) and the live map can draw the same line.
+ * rather than bezier commands, so that the live map can draw the same line.
  */
 export function curveRoute(points: XY[]): XY[] {
   if (points.length === 0) return [];
@@ -137,18 +135,6 @@ export function curveRoute(points: XY[]): XY[] {
     side = -side;
   }
   return out;
-}
-
-export function lineLength(line: XY[]): number {
-  let sum = 0;
-  for (let i = 1; i < line.length; i++) sum += Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y);
-  return sum;
-}
-
-/** How far along the line (0 to 1) each stop lies, for letting its pin land when the line gets there. */
-export function stopFractions(points: XY[]): number[] {
-  const total = lineLength(curveRoute(points)) || 1;
-  return points.map((_, i) => lineLength(curveRoute(points.slice(0, i + 1))) / total);
 }
 
 export function svgPath(line: XY[]): string {

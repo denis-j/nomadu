@@ -42,6 +42,11 @@ await check('record with a path of another id is refused', setDoc(doc(fsOf('anna
 await check('path with a slash in the extension is refused', setDoc(doc(fsOf('anna'), `${J}/documents/d7`), { title: 'T', uploader_uid: 'anna', traveller_uid: null, path: 'shared/j1/owner/all/d7.x/../y' }), false);
 await check('member renames own record', updateDoc(doc(fsOf('anna'), `${J}/documents/d1`), { title: 'New' }), true);
 await check('member cannot repoint own record elsewhere', updateDoc(doc(fsOf('anna'), `${J}/documents/d1`), { path: 'shared/j1/owner/all/other.jpg' }), false);
+await check('owner corrects name and kind of a member\'s record', updateDoc(doc(fsOf('owner'), `${J}/documents/d1`), { title: 'Ticket', kind: 'ticket' }), true);
+await check('owner cannot take over who added it', updateDoc(doc(fsOf('owner'), `${J}/documents/d1`), { uploader_uid: 'owner' }), false);
+await check('another member cannot rename it', updateDoc(doc(fsOf('bob'), `${J}/documents/d1`), { title: 'Mine' }), false);
+await check('member gives own record from herself to everyone', updateDoc(doc(fsOf('anna'), `${J}/documents/d3`), { traveller_uid: null, path: 'shared/j1/owner/all/d3.pdf' }), true);
+await check('and back to herself', updateDoc(doc(fsOf('anna'), `${J}/documents/d3`), { traveller_uid: 'anna', path: 'shared/j1/owner/u/anna/d3.pdf' }), true);
 await check('member reads a record for everyone', getDoc(doc(fsOf('bob'), `${J}/documents/d1`)), true);
 await check('member cannot read a record for someone else', getDoc(doc(fsOf('anna'), `${J}/documents/d9`)), false);
 await check('stranger cannot read records', getDoc(doc(fsOf('eve'), `${J}/documents/d1`)), false);

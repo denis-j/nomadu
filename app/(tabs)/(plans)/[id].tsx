@@ -27,20 +27,21 @@ import RNMapView, { Marker, Polyline, PROVIDER_DEFAULT } from 'react-native-maps
 import * as Haptics from 'expo-haptics';
 import { useJourney } from '../../../hooks/useJourney';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
-import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
+import { useTripVisaSuggestions, useVisasFromTrips } from '../../../hooks/useVisaSuggestions';
 import { useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { bedCount, isBooked } from '../../../lib/stayPlan';
 import { consumePendingActivities, consumePendingStay } from '../../../lib/accommodationBridge';
 import { useJourneyActivities } from '../../../hooks/useActivities';
 import { myTravellerId, useJourneyExpenses } from '../../../hooks/useExpenses';
 import { ACTIVITIES_UI } from '../../../lib/activityModel';
-import { formatAmount, openBalances, tileAmount, tripTotals } from '../../../lib/expenseModel';
+import { openBalances, tileAmount, tripTotals } from '../../../lib/expenseModel';
 import { bedText } from '../../../components/stayText';
 import type { LocalAccommodation } from '../../../lib/accommodations';
 import { TripFacts } from '../../../components/TripFacts';
 import { TripRouteMap } from '../../../components/TripRouteMap';
 import { isPastTrip } from '../../../lib/tripPhase';
 import { DocumentsEntryTile, EntryGrid, EntryTile } from '../../../components/JourneyDocuments';
+import { ACTIVITIES_ICON } from '../../../components/activities/visuals';
 import { GlassDisc } from '../../../components/GlassDisc';
 import { AvatarStack, avatarPeople, avatarStackWidth, type AvatarPerson } from '../../../components/TravellerAvatars';
 import { TravellersContent } from '../../../components/TravellersContent';
@@ -81,11 +82,12 @@ import { Image } from 'expo-image';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import DraggableFlatList, { RenderItemParams, ScaleDecorator } from 'react-native-draggable-flatlist';
 import { getCitizenshipCache, getTaxStatusesCache, getVisaInputsCache } from '../../../lib/prefetch';
+import { errorText } from '../../../lib/i18n/errorText';
+import { showToast } from '../../../lib/toast';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { FormCard, FormField } from '../../../components/FormField';
-import { appLocale } from '../../../lib/i18n/locale';
 
 const hasGlass = isLiquidGlassAvailable();
 
@@ -146,19 +148,9 @@ function transportIcon(t: TransportType): string {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function fmtShort(dateStr: string): string {
-  const d = parseDate(dateStr);
-  return d.toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
-}
-
-/** "Sep 12 – 18" inside one month, "Sep 28 – Oct 3" across. */
 /** What the visa chips are computed from and the tax statuses, as last read, per account (see the effect in the screen). */
 const lastVisaTax = new Map<string, { visa: TripVisaInput; tax: TaxStatus[] }>();
 const NO_VISA_INPUT: TripVisaInput = { trips: [], visas: [], citizenshipCode: null };
-
-function fmtRange(start: string, end: string): string {
-  return formatDayRange(start, end);
-}
 
 /**
  * Where a suggested stop would actually land: the day after the trip's last
@@ -568,7 +560,7 @@ function tripSpan(legs: JourneyLeg[], t: (key: string, params?: Record<string, s
   const totalDays = countDays(parseDate(start), parseDate(end));
   const codes: string[] = [];
   for (const l of legs) if (l.country_code && !codes.includes(l.country_code)) codes.push(l.country_code);
-  const range = fmtRange(start, end);
+  const range = formatDayRange(start, end);
 
   // What matters while planning: how far away it is, or how far in you are.
   const today = toYmd(new Date());
@@ -684,7 +676,7 @@ const LegCard = React.memo(function LegCard({
     chips.push({ label: bed, color: isBooked(stay) ? Colors.text : Colors.textSecondary, icon: 'bed-outline' });
   }
   if (ACTIVITIES_UI && activityCount > 0) {
-    chips.push({ label: activityCount === 1 ? t('trip.oneThing') : t('trip.manyThings', { count: activityCount }), color: Colors.text, icon: 'sparkles-outline' });
+    chips.push({ label: activityCount === 1 ? t('trip.oneThing') : t('trip.manyThings', { count: activityCount }), color: Colors.text, icon: ACTIVITIES_ICON });
   }
 
   const CardWrap = hasGlass ? GlassView : View;
@@ -733,7 +725,7 @@ const LegCard = React.memo(function LegCard({
               <Text style={styles.legCity}>{leg.city}</Text>
               <Text style={styles.legCountry}>{countryName(leg.country)}</Text>
               <MorphText style={styles.legDates}>
-                {fmtRange(leg.start_date, leg.end_date)}
+                {formatDayRange(leg.start_date, leg.end_date)}
               </MorphText>
               {leg.notes ? (
                 <Text style={styles.legNotes} numberOfLines={2}>{leg.notes}</Text>
@@ -776,47 +768,52 @@ const LegCard = React.memo(function LegCard({
   !!prev.onDrag === !!next.onDrag
 );
 
-/** "You get back 30 EUR" on the expenses tile, the total once nothing is open; what it is for while empty. */
-function expensesSummary(list: { amount: number; currency: string; paid_by: string | null; shares: { traveller_id: string; amount: number }[]; deleted: boolean }[], meId: string | null, travellers: number, t: TFunc): string {
-  if (list.length === 0) return travellers > 1 ? t('trip.expensesEmptyShared') : t('trip.expensesEmptySolo');
+/**
+ * "643 EUR back" on the expenses tile, the total once nothing is open. A
+ * second currency that is open too stands on the page; the tile has room
+ * for one answer. Once the trip is over the total is among the facts above
+ * (`TripFacts`), so the tile counts what is behind it instead.
+ */
+function expensesState(list: { amount: number; currency: string; paid_by: string | null; shares: { traveller_id: string; amount: number }[]; deleted: boolean }[], meId: string | null, past: boolean, t: TFunc): string {
   const sums = tripTotals(list);
+  if (sums.length === 0) return t('trip.expensesEmpty');
   // As on the expenses page: even in the main currency, another one can still be open.
   const open = openBalances(list, meId);
   const mine = open.find((b) => b.currency === sums[0].currency) ?? open[0];
-  // Whole units, as on every small tile; a few euros stay exact.
-  const short = (n: number, currency: string) => {
-    if (n < 10) return `${formatAmount(n)} ${currency}`;
-    const { value, unit } = tileAmount(n, currency);
-    return unit ? `${value} ${unit}` : value;
-  };
-  if (!mine) return `${short(sums[0].total, sums[0].currency)}${sums.length > 1 ? ` +${sums.length - 1}` : ''}`;
-  const amount = short(Math.abs(mine.net), mine.currency);
-  return mine.net > 0 ? t('trip.youGetBack', { amount }) : t('trip.youOwe', { amount });
+  const say = (sum: number, currency: string, key: string) => t(key, { amount: `${tileAmount(sum, currency).value} ${currency}` });
+  if (!mine && past) return t(list.length === 1 ? 'trip.expenseEntry' : 'trip.expenseEntries', { count: list.length });
+  if (!mine) return say(sums[0].total, sums[0].currency, 'trip.moneyTotal');
+  return say(Math.abs(mine.net), mine.currency, mine.net > 0 ? 'trip.moneyBack' : 'trip.moneyOwed');
 }
 
-/** "2 booked · 5 ideas" on the things-to-do tile, the two that matter most; what it is for while empty. */
-function activitiesSummary(list: { status: string }[], t: TFunc): string {
+/**
+ * "7, 1 of them booked" on the things-to-do tile. All of them first, ideas
+ * too: the stops right below count the same way.
+ */
+function activitiesState(list: { status: string }[], t: TFunc): string {
   if (list.length === 0) return t('trip.activitiesEmpty');
-  const n = (st: string) => list.filter((a) => a.status === st).length;
-  const parts = [
-    n('booked') ? t('trip.booked', { count: n('booked') }) : null,
-    n('planned') ? t('trip.planned', { count: n('planned') }) : null,
-    n('idea') ? (n('idea') === 1 ? t('trip.ideaOne', { count: n('idea') }) : t('trip.ideaMany', { count: n('idea') })) : null,
-    n('done') ? t('trip.done', { count: n('done') }) : null,
+  const all = list.length;
+  const settled = [
+    { status: 'booked', every: 'trip.activitiesBooked', some: 'trip.ofThemBooked' },
+    { status: 'done', every: 'trip.activitiesDone', some: 'trip.ofThemDone' },
+    { status: 'planned', every: 'trip.activitiesPlanned', some: 'trip.ofThemPlanned' },
   ];
-  return parts.filter(Boolean).slice(0, 2).join(' · ');
+  for (const { status, every, some } of settled) {
+    const count = list.filter((a) => a.status === status).length;
+    if (count > 0) return count === all ? t(every, { count }) : t(some, { all, count });
+  }
+  return t('trip.activitiesSaved', { count: all });
 }
 
-/** "1 of 3 booked" on the places-to-stay tile. */
-function staysSummary(legs: JourneyLeg[], plans: ReadonlyMap<string, LocalAccommodation>, t: TFunc): string {
+/** "1 of 3 booked" on the places-to-stay tile, what is saved while nothing is booked. */
+function staysState(legs: JourneyLeg[], plans: ReadonlyMap<string, LocalAccommodation>, t: TFunc): string {
   const beds = bedCount(legs, plans, toYmd(new Date()));
-  if (beds.of === 0) {
-    // Over, and never booked: what was saved is still there to look at.
-    const saved = [...plans.values()].reduce((n, p) => n + p.options.length, 0);
-    return saved ? t('stays.saved', { count: saved }) : t('stays.none');
+  if (beds.booked > 0) {
+    return beds.booked < beds.of ? t('trip.staysSome', { count: beds.booked, of: beds.of }) : t('trip.staysAll');
   }
-  if (beds.booked === 0) return t('stays.noneBooked');
-  return beds.booked < beds.of ? t('stays.someBooked', { booked: beds.booked, of: beds.of }) : t('stays.allBooked');
+  const saved = [...plans.values()].reduce((n, p) => n + p.options.length, 0);
+  if (saved > 0) return t('trip.staysSaved', { count: saved });
+  return beds.of === 0 ? t('stays.none') : t('trip.staysEmpty');
 }
 
 // ─── Suggestion Leg Card ──────────────────────────────────────────────────────
@@ -866,7 +863,7 @@ function SuggestionLegCard({
           <Text style={styles.legCity}>{suggestion.city}</Text>
           <Text style={styles.legCountry}>{countryName(suggestion.country)}</Text>
           <Text style={styles.legDates}>
-            {fmtShort(suggestion.startDate)} – {fmtShort(suggestion.endDate)}
+            {formatDayRange(suggestion.startDate, suggestion.endDate)}
           </Text>
           <Text style={styles.suggReason}>{suggestion.reason}</Text>
           <View style={styles.suggAdd}>
@@ -988,7 +985,7 @@ function AISuggestionsSection({
       {!collapsed && (
         <View>
           {/* One tap steers the next batch; the last chip opens free text. */}
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.aiChipsRow}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.aiChips} contentContainerStyle={styles.aiChipsRow}>
             {PREFERENCE_CHIPS.map((chip) => {
               const active = preference === chip;
               return (
@@ -1089,6 +1086,7 @@ export default function JourneyDetailScreen() {
   const docs = useJourneyDocuments(journeyId);
   const { visas: offeredVisas } = useTripVisaSuggestions(journeyId, docs.documents, docs.loaded);
   const offeredVisaCode = offeredVisas[0]?.country_code ?? null;
+  const { documents: foundVisas } = useVisasFromTrips(journeyId);
   // A friend's trip: shown as they planned it, nothing here changes it.
   // A friend's trip: followed. The owner can let us plan it too; then it
   // edits like our own, except for who is on it and whether it exists.
@@ -1099,8 +1097,8 @@ export default function JourneyDetailScreen() {
   // a flicker.
   const { plans: stays, loaded: staysLoaded } = useJourneyAccommodations(journeyId);
   const stopSyncIds = useMemo(() => (journey?.legs ?? []).map((l) => l.sync_id), [journey?.legs]);
-  const { activities, byStop: activitiesByStop } = useJourneyActivities(journey?.sync_id, stopSyncIds);
-  const { expenses } = useJourneyExpenses(journey?.sync_id);
+  const { activities, byStop: activitiesByStop, loaded: activitiesLoaded } = useJourneyActivities(journey?.sync_id, stopSyncIds);
+  const { expenses, loaded: expensesLoaded } = useJourneyExpenses(journey?.sync_id);
 
   // ─── Visa / Tax statuses ─────────────────────────────────────────────────────
 
@@ -1192,8 +1190,8 @@ export default function JourneyDetailScreen() {
     legs.map((l) => l.id).sort((a, b) => a - b).join(',');
 
   const loadSuggestions = useCallback(async (force = false, preference?: string) => {
-    // Where to go next is no question on a trip that is over.
-    if (!journey || journey.legs.length === 0 || ended) return;
+    // Where to go next is no question on a trip that is over, or one we only look at.
+    if (!journey || journey.legs.length === 0 || ended || readOnly) return;
     setSuggestionsLoading(true);
     setSuggestionsError(false);
     try {
@@ -1233,12 +1231,12 @@ export default function JourneyDetailScreen() {
     } finally {
       setSuggestionsLoading(false);
     }
-  }, [journey, ended, cacheKey]);
+  }, [journey, ended, readOnly, cacheKey]);
 
   // When the journey is ready: restore the wish and the collapsed state, then
   // ask the AI only if the section is actually open. Collapsed costs nothing.
   useEffect(() => {
-    if (!journey || journey.legs.length === 0 || ended) return;
+    if (!journey || journey.legs.length === 0 || ended || readOnly) return;
     let cancelled = false;
     (async () => {
       let pref = '';
@@ -1257,7 +1255,7 @@ export default function JourneyDetailScreen() {
       if (!collapsed) loadSuggestions(false, pref || undefined);
     })();
     return () => { cancelled = true; };
-  }, [journey?.id, journey?.legs.length, ended, language]);
+  }, [journey?.id, journey?.legs.length, ended, readOnly, language]);
 
   const toggleSuggestions = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1489,10 +1487,11 @@ export default function JourneyDetailScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     // Persist in background
-    reorderJourneyLegs(journeyId, reorderedLegs.map((l) => l.id), anchor).catch((err) =>
-      console.error('Failed to persist reorder:', err),
-    );
-  }, [journeyId, legs, setJourney]);
+    reorderJourneyLegs(journeyId, reorderedLegs.map((l) => l.id), anchor).catch((err) => {
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
+      refresh();
+    });
+  }, [journeyId, legs, setJourney, refresh, t]);
 
   // The stops there when the list first shows appear with it; only one
   // added later fades its connector in. Fading them all on opening, next to
@@ -1550,19 +1549,19 @@ export default function JourneyDetailScreen() {
         <JourneyMapCard legs={legs} headerHeight={headerHeight} onPress={openMap} />
       )}
       <EntryGrid>
-        <DocumentsEntryTile journeyId={journeyId} documents={docs.documents} visaCode={offeredVisaCode} />
-        {/* There before the stays are read, or the tiles after it would jump. */}
+        <DocumentsEntryTile journeyId={journeyId} documents={docs.documents} loaded={docs.loaded} visaCode={offeredVisaCode} visaFound={foundVisas.length > 0} />
+        {/* Each tile is there before its page is read, or the ones after it would jump. It says nothing until then. */}
         {legs.length > 0 && ((!readOnly && !past) || [...stays.values()].some((s) => bedText(s, t))) && (
-          <EntryTile icon="bed-outline" title={t('stays.title')} sub={staysLoaded ? staysSummary(legs, stays, t) : ''} onPress={openStays} />
+          <EntryTile icon="bed-outline" title={t('stays.title')} state={staysLoaded ? staysState(legs, stays, t) : ''} onPress={openStays} />
         )}
         {ACTIVITIES_UI && legs.length > 0 && ((!readOnly && !past) || activities.length > 0) && (
-          <EntryTile icon="sparkles-outline" title={t('nav.thingsToDo')} sub={activitiesSummary(activities, t)} onPress={() => openActivities()} />
+          <EntryTile icon={ACTIVITIES_ICON} title={t('nav.thingsToDo')} state={activitiesLoaded ? activitiesState(activities, t) : ''} onPress={() => openActivities()} />
         )}
         {legs.length > 0 && (!readOnly || expenses.length > 0) && (
           <EntryTile
             icon="receipt-outline"
             title={t('nav.expenses')}
-            sub={expensesSummary(expenses, myTravellerId(docs.travellers, docs.uid, docs.owner), docs.travellers.length, t)}
+            state={expensesLoaded && docs.loaded ? expensesState(expenses, myTravellerId(docs.travellers, docs.uid, docs.owner), !!past, t) : ''}
             onPress={openExpenses}
           />
         )}
@@ -1577,7 +1576,7 @@ export default function JourneyDetailScreen() {
         </View>
       )}
     </View>
-  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.travellers, docs.uid, docs.owner, offeredVisaCode, timelineTop, lineHeight, openMap, activities, readOnly, openActivities, expenses, openExpenses, stays, staysLoaded, openStays]);
+  ), [legs, past, route, t, headerHeight, onHeaderLayout, journeyId, docs.documents, docs.loaded, docs.travellers, docs.uid, docs.owner, offeredVisaCode, foundVisas.length, timelineTop, lineHeight, openMap, activities, activitiesLoaded, readOnly, openActivities, expenses, expensesLoaded, openExpenses, stays, staysLoaded, openStays]);
 
   const chainedSuggestions = useMemo(() => suggestions.map((s) => chainedSuggestion(s, legs)), [suggestions, legs]);
 
@@ -1762,7 +1761,6 @@ const styles = StyleSheet.create({
   legRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingRight: 16,
   },
   dotCol: {
     width: 28,
@@ -1833,7 +1831,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
-    paddingRight: 16,
   },
   aiSectionLineCol: {
     width: 28,
@@ -1868,6 +1865,8 @@ const styles = StyleSheet.create({
   },
 
   // ─── Refine (chips + optional free text) ───
+  // Past the page's padding, so the chips leave at the edge of the screen.
+  aiChips: { marginRight: -16 },
   aiChipsRow: {
     flexDirection: 'row',
     gap: 6,
@@ -1903,7 +1902,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     marginLeft: 28,
-    marginRight: 16,
     marginBottom: 10,
   },
   aiInputCard: { flex: 1 },

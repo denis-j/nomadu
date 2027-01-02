@@ -9,16 +9,16 @@ import { isImageMime, isPdfMime } from '../lib/documents';
 import type { FileSource, PickedFile } from '../lib/pickFile';
 import { FormCard } from './FormField';
 
-/** Where a file can come from, as a card of three rows: Photos, Files, camera. */
+/** Where a file can come from, as a card of three rows, in the order of the menus: camera, Photos, Files. */
 export function FileSourceRows({ onPick }: { onPick: (source: FileSource) => void }) {
   const { t } = useTranslation();
   return (
     <FormCard>
+      <SourceRow icon="camera-outline" title={t('addDoc.takePhoto')} subtitle={t('addDoc.takePhotoSub')} onPress={() => onPick('camera')} />
+      <View style={styles.separator} />
       <SourceRow icon="images-outline" title={t('addDoc.fromPhotos')} subtitle={t('addDoc.fromPhotosSub')} onPress={() => onPick('photos')} />
       <View style={styles.separator} />
       <SourceRow icon="folder-open-outline" title={t('addDoc.fromFiles')} subtitle={t('addDoc.fromFilesSub')} onPress={() => onPick('files')} />
-      <View style={styles.separator} />
-      <SourceRow icon="camera-outline" title={t('addDoc.takePhoto')} subtitle={t('addDoc.takePhotoSub')} onPress={() => onPick('camera')} />
     </FormCard>
   );
 }

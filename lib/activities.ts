@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
-import { getDatabase } from './database';
-import { localIsNewer } from './syncTime';
+import { getDatabase, requireEditable } from './database';
+import { editStamp, localIsNewer, parseSyncStamp } from './syncTime';
 import { localChanged } from './syncTrigger';
 import {
   normalizeActivity,
@@ -125,16 +125,10 @@ async function writeRow(a: Activity, updatedAt: string, followed: boolean, dirty
   );
 }
 
-async function isFollowedTrip(journeySyncId: string): Promise<boolean> {
-  const db = await getDatabase();
-  const row = await db.getFirstAsync<{ id: number }>('SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NOT NULL', [journeySyncId]);
-  return !!row;
-}
-
 /** A write from this phone (never from a pull): the sync should push soon. */
-async function writeLocal(a: Activity): Promise<LocalActivity> {
-  const followed = await isFollowedTrip(a.journey_id);
-  await writeRow(a, nowIso(), followed, followed);
+async function writeLocal(a: Activity, stamp = editStamp(a.updated_at)): Promise<LocalActivity> {
+  const { followed } = await requireEditable(a.journey_id);
+  await writeRow(a, stamp, followed, true);
   localChanged();
   return (await getActivity(a.id))!;
 }
@@ -172,6 +166,17 @@ export async function setActivityStatus(syncId: string, status: ActivityStatus):
   return updateActivity(syncId, { status });
 }
 
+/**
+ * Where it is, looked up by this phone for the map. Stamped only just later
+ * than the version it was looked up for: nobody typed this, and with the time
+ * of now an edit that is still on its way from another phone counted as older.
+ */
+export async function setActivityPoint(syncId: string, seen: string, point: { latitude: number; longitude: number }): Promise<void> {
+  const current = await getActivity(syncId);
+  if (!current || current.deleted || current.updated_at !== seen) return;
+  await writeLocal({ ...current, ...point }, new Date(parseSyncStamp(seen).getTime() + 1).toISOString());
+}
+
 /** Onto another stop of the same trip, or back to not placed (null). Goes to the end there. */
 export async function moveActivity(syncId: string, stopSyncId: string | null): Promise<LocalActivity> {
   const current = await getActivity(syncId);
@@ -190,15 +195,18 @@ export async function deleteActivity(syncId: string): Promise<void> {
 // ─── Sync ────────────────────────────────────────────────────────────────────
 // One cloud document per activity, compared by updated_at.
 
-export interface ActivityForSync extends Activity {
-  local_id: number;
+export interface ActivityForSync extends LocalActivity {
+  /** Changed here and not sent yet. */
+  dirty: boolean;
 }
+
+const forSync = (row: ActivityRow): ActivityForSync => ({ ...fromRow(row), dirty: row.dirty === 1 });
 
 /** This account's own activities, tombstones included; a friend's are not ours to push. */
 export async function getAllActivitiesForSync(): Promise<ActivityForSync[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<ActivityRow>('SELECT * FROM activities WHERE followed = 0 ORDER BY id ASC');
-  return rows.map(fromRow);
+  return rows.map(forSync);
 }
 
 /** A cloud activity into the local database. Newer side wins; a tombstone tombstones. */
@@ -239,7 +247,7 @@ export async function replaceFollowedActivities(journeySyncId: string, list: Act
 export async function getDirtyFollowedActivities(journeySyncId: string): Promise<ActivityForSync[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<ActivityRow>('SELECT * FROM activities WHERE journey_sync_id = ? AND followed = 1 AND dirty = 1', [journeySyncId]);
-  return rows.map(fromRow);
+  return rows.map(forSync);
 }
 
 /** The edit reached the owner (or was refused as stale). Only if unchanged here since. */

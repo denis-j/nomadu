@@ -1,78 +1,83 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Alert, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
-import { Dropdown } from '../../../components/Dropdown';
+import { Face } from '../../../components/expenses/Face';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { DetailCard, DetailNotes, DetailRow, DetailSeparator, LinkCard } from '../../../components/SheetRows';
 import { StatRow, StatTile } from '../../../components/StatTile';
-import { Avatar } from '../../../components/TravellerAvatars';
+import { StopPick } from '../../../components/StopPick';
 import { SectionLabel } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
+import { useCloudRefresh } from '../../../hooks/useCloudRefresh';
 import { useTravellerPeople } from '../../../hooks/useExpenses';
-import { getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../lib/database';
+import { useTrip } from '../../../hooks/useTrip';
+import { setPendingDocument } from '../../../lib/accommodationBridge';
 import { formatDay } from '../../../lib/days';
 import { deleteExpense, getExpense, updateExpense, type LocalExpense } from '../../../lib/expenses';
-import { EXPENSE_CATEGORY_ICONS, formatAmount } from '../../../lib/expenseModel';
+import { EXPENSE_CATEGORY_ICONS, balances, betweenPeople, formatAmount } from '../../../lib/expenseModel';
 import { receiptImageUri, removeReceipt } from '../../../lib/receipts';
 import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
-import { appLocale } from '../../../lib/i18n/locale';
 import { errorText } from '../../../lib/i18n/errorText';
 
 type Params = { id: string; journeyId: string; readOnly?: string };
 
-const hasGlass = isLiquidGlassAvailable();
-const GlassCard = hasGlass ? GlassView : View;
-const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
-
-const NO_STOP = '__none__';
-const fmtShort = (ymd: string) => parseDate(ymd).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
-
 /**
- * One expense, built like a thing to do's sheet: the receipt on top with a
- * glass plate, the title centred under it, three tiles, a card of facts,
- * who pays what, and the plain words at the end. Nothing is edited here;
- * "Edit" opens the form.
+ * One expense, built like the stop's sheet: the title centred on top, three
+ * tiles, the way to the receipt, a card of facts, who pays what, and the
+ * plain words at the end. The receipt is no picture on top: it is text, and
+ * cropped to a banner nobody can read it. Alone on the trip there are no
+ * parts to show, and the kind takes the second tile. Nothing is edited here
+ * but the stop; "Edit" opens the form.
  */
 export default function ExpenseSheet() {
   const { t } = useTranslation();
   const params = useLocalSearchParams<Params>();
   const router = useRouter();
-  const readOnly = params.readOnly === '1';
   const journeyId = Number(params.journeyId);
+  const { journey, legs, readOnly } = useTrip(journeyId, params.readOnly);
   const [e, setE] = useState<LocalExpense | null | undefined>(undefined);
-  const [legs, setLegs] = useState<JourneyLeg[]>([]);
-  const [failed, setFailed] = useState(false);
-  const { documents, people, meId, nameOf } = useTravellerPeople(journeyId);
+  const { documents, loaded, people, meId, travellerIds, nameOf } = useTravellerPeople(journeyId);
 
   const load = useCallback(() => {
     if (params.id) getExpense(params.id).then((x) => setE(x && !x.deleted ? x : null));
-    if (journeyId) getJourneyWithLegs(journeyId).then((j) => setLegs(j?.legs ?? []));
-  }, [params.id, journeyId]);
+  }, [params.id]);
+  useCloudRefresh(load);
   useFocusEffect(load);
 
   const receipt = useMemo(() => (e?.receipt_document_id ? documents.find((d) => d.sync_id === e.receipt_document_id) ?? null : null), [documents, e?.receipt_document_id]);
 
-  if (e === undefined) return <Stack.Screen options={{ headerShown: false }} />;
-  if (e === null) return <MissingRoute title={t('expenses.expense')} message={t('expenses.expenseGone')} />;
+  // Not before the trip is read, or the stop's row says "No stop" until then.
+  if (e === undefined || journey === undefined || !loaded) return <Stack.Screen options={{ headerShown: false }} />;
+  if (e === null || journey === null) return <MissingRoute title={t('expenses.expense')} message={t('expenses.expenseGone')} />;
 
   const picture = receiptImageUri(receipt);
-  const stop = legs.find((l) => l.sync_id === e.stop_id) ?? null;
+  const alone = !betweenPeople(travellerIds, [e]);
+  // From the balances: what you paid for yourself alone is your part too.
+  const myPart = balances([e]).find((b) => b.traveller_id === meId)?.owed ?? 0;
   const icon = EXPENSE_CATEGORY_ICONS[e.category] as keyof typeof Ionicons.glyphMap;
+  const kind = t(`expenseCat.${e.category}`);
   const payer = nameOf(e.paid_by);
-  const stopValue = stop ? `${stop.city}, ${fmtShort(stop.start_date)} – ${fmtShort(stop.end_date)}` : t('expenses.noStop');
 
-  const move = async (id: string) => {
+  const move = async (stopId: string | null) => {
     try {
-      setE(await updateExpense(e.id, {}, id === NO_STOP ? null : id));
+      setE(await updateExpense(e.id, {}, stopId));
       showToast(t('expenses.moved'));
     } catch (err: any) {
       showToast(errorText(err, t('plans.couldNotSave')), 'error');
     }
+  };
+
+  const openReceipt = () => {
+    if (!receipt) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    // Never on top of this sheet: the expenses page opens it once the sheet
+    // is gone (see accommodationBridge for why).
+    setPendingDocument(receipt.id);
+    router.back();
   };
 
   const edit = () => {
@@ -106,58 +111,40 @@ export default function ExpenseSheet() {
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <ScrollView contentContainerStyle={styles.content}>
-        {picture && !failed ? (
-          <View style={styles.hero}>
-            <Image source={{ uri: picture }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setFailed(true)} />
-            <GlassCard {...glassProps} style={[styles.heroPlate, !hasGlass && styles.heroPlateFallback]}>
-              <Ionicons name={icon} size={18} color={Colors.text} />
-            </GlassCard>
-          </View>
-        ) : null}
-
-        <View style={[styles.header, !picture && styles.headerAlone]}>
-          <Text style={styles.title}>{e.title}</Text>
-          <Text style={styles.where}>{e.paid_by === meId ? t('expenses.youPaid') : t('expenses.paidByName', { name: payer })} · {formatDay(e.date)}</Text>
+        <View style={styles.header}>
+          <Text style={styles.title} numberOfLines={3}>{e.title}</Text>
+          <Text style={styles.where}>{alone ? '' : `${e.paid_by === meId ? t('expenses.youPaid') : t('expenses.paidByName', { name: payer })} · `}{formatDay(e.date)}</Text>
         </View>
 
         <StatRow style={styles.statsRow}>
           <StatTile label={t('expenses.amount')} value={formatAmount(e.amount)} unit={e.currency} />
-          <StatTile label={t('expenses.paidBy')} value={payer} />
-          <StatTile label={t('expenses.split')} value={e.shares.length === 0 ? t('expenses.notSplit') : `${e.shares.length}`} unit={e.shares.length === 0 ? undefined : e.shares.length === 1 ? t('expenses.person') : t('expenses.people')} />
+          {alone && <StatTile label={t('expenses.kind')} value={kind} icon={icon} />}
+          {!alone && meId !== null && <StatTile label={t('expenses.yourPart')} value={formatAmount(myPart)} unit={e.currency} />}
+          {!alone && (
+            <StatTile label={t('expenses.split')} value={e.shares.length === 0 ? t('expenses.notSplit') : `${e.shares.length}`} unit={e.shares.length === 0 ? undefined : e.shares.length === 1 ? t('expenses.person') : t('expenses.people')} />
+          )}
         </StatRow>
+
+        {receipt ? (
+          <View style={styles.section}>
+            <LinkCard icon="receipt-outline" image={picture} title={t('expenses.receipt')} sub={picture ? t('expenses.photoFullSize') : t('expenses.theFile')} onPress={openReceipt} />
+          </View>
+        ) : null}
 
         <View style={styles.section}>
           <SectionLabel>{t('expenses.details')}</SectionLabel>
           <DetailCard>
-            <DetailRow icon="calendar-outline" label={t('expenses.date')} value={formatDay(e.date)} />
-            <DetailSeparator />
-            {readOnly || legs.length === 0 ? (
-              <DetailRow icon="location-outline" label={t('expenses.stop')} value={stopValue} />
-            ) : (
-              <DetailRow
-                icon="location-outline"
-                label={t('expenses.stop')}
-                right={(
-                  <Dropdown
-                    right
-                    title={t('expenses.moveTo')}
-                    value={e.stop_id ?? NO_STOP}
-                    options={[
-                      ...legs.filter((l) => l.sync_id).map((l) => ({ id: l.sync_id!, label: l.city, subtitle: `${fmtShort(l.start_date)} – ${fmtShort(l.end_date)}` })),
-                      { id: NO_STOP, label: t('expenses.noStop') },
-                    ]}
-                    onPick={move}
-                  >
-                    <View style={styles.pick}>
-                      <Text style={styles.pickText} numberOfLines={1}>{stopValue}</Text>
-                      <Ionicons name="chevron-expand" size={14} color={Colors.textTertiary} />
-                    </View>
-                  </Dropdown>
-                )}
-              />
+            <DetailRow
+              icon="location-outline"
+              label={t('expenses.stop')}
+              right={<StopPick legs={legs} stopId={e.stop_id} title={t('expenses.moveTo')} onPick={readOnly || legs.length === 0 ? undefined : move} />}
+            />
+            {!alone && (
+              <>
+                <DetailSeparator />
+                <DetailRow icon={icon} label={t('expenses.kind')} value={kind} />
+              </>
             )}
-            <DetailSeparator />
-            <DetailRow icon={icon} label={t('expenses.kind')} value={t(`expenseCat.${e.category}`)} />
             {e.notes ? (
               <>
                 <DetailSeparator />
@@ -167,34 +154,23 @@ export default function ExpenseSheet() {
           </DetailCard>
         </View>
 
-        {e.shares.length > 0 && (
+        {!alone && e.shares.length > 0 && (
           <View style={styles.section}>
             <SectionLabel>{t('expenses.whoPaysWhat')}</SectionLabel>
             <DetailCard>
-              {e.shares.map((s, i) => {
-                const person = people.get(s.traveller_id) ?? null;
-                return (
-                  <View key={s.traveller_id}>
-                    {i > 0 && <DetailSeparator />}
-                    <View style={styles.shareRow}>
-                      {person ? <Avatar person={person} size={26} /> : <View style={styles.shareBlank} />}
-                      <Text style={[styles.shareName, s.traveller_id === meId && styles.shareMine]} numberOfLines={1}>
-                        {nameOf(s.traveller_id)}{s.traveller_id === e.paid_by ? t('expenses.paidSuffix') : ''}
-                      </Text>
-                      <Text style={styles.shareAmount}>{formatAmount(s.amount)} <Text style={styles.shareCurrency}>{e.currency}</Text></Text>
-                    </View>
+              {e.shares.map((s, i) => (
+                <View key={s.traveller_id}>
+                  {i > 0 && <DetailSeparator />}
+                  <View style={styles.shareRow}>
+                    <Face person={people.get(s.traveller_id)} />
+                    <Text style={[styles.shareName, s.traveller_id === meId && styles.shareMine]} numberOfLines={1}>{nameOf(s.traveller_id)}</Text>
+                    <Text style={styles.shareAmount}>{formatAmount(s.amount)} <Text style={styles.shareCurrency}>{e.currency}</Text></Text>
                   </View>
-                );
-              })}
+                </View>
+              ))}
             </DetailCard>
           </View>
         )}
-
-        {receipt ? (
-          <View style={styles.section}>
-            <LinkCard icon="receipt-outline" title={t('expenses.receipt')} sub={picture ? t('expenses.photoFullSize') : t('expenses.theFile')} onPress={() => router.push({ pathname: '/(tabs)/(plans)/document', params: { id: String(receipt.id) } })} />
-          </View>
-        ) : null}
 
         {!readOnly && (
           <View style={styles.actions}>
@@ -214,35 +190,12 @@ export default function ExpenseSheet() {
 // Same measures as the stop's sheet (stop-info.tsx).
 const styles = StyleSheet.create({
   content: { paddingBottom: 60 },
-  hero: {
-    height: 300,
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginHorizontal: 16,
-    marginTop: 24,
-    borderCurve: 'continuous',
-    backgroundColor: Colors.surfaceSecondary,
-  },
-  heroPlate: {
-    position: 'absolute',
-    top: 12,
-    left: 16,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    overflow: 'hidden',
-  },
-  heroPlateFallback: { backgroundColor: 'rgba(255,255,255,0.9)' },
-  header: { alignItems: 'center', paddingTop: 20, paddingBottom: 4, paddingHorizontal: 24, gap: 2 },
-  headerAlone: { paddingTop: 32 },
+  header: { alignItems: 'center', paddingTop: 32, paddingBottom: 4, paddingHorizontal: 24, gap: 2 },
   title: { ...Typography.displayMedium, fontSize: FontSize.title1, fontWeight: '700', textAlign: 'center' },
   where: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, marginTop: 2, textAlign: 'center' },
   statsRow: { marginHorizontal: 16, marginTop: 20 },
   section: { marginHorizontal: 16, marginTop: 16, gap: 10 },
-  pick: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
-  pickText: { ...Typography.bodySmall, fontSize: FontSize.subheadline, fontWeight: '500', flexShrink: 1 },
   shareRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  shareBlank: { width: 26, height: 26 },
   shareName: { ...Typography.bodySmall, fontSize: FontSize.subheadline, flex: 1 },
   shareMine: { fontWeight: '600' },
   shareAmount: { ...Typography.bodySmall, fontSize: FontSize.subheadline, fontWeight: '600', fontVariant: ['tabular-nums'] },

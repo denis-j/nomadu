@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Calendar, type DateData } from './Calendar';
@@ -87,16 +87,21 @@ export function stayRuleLabel(name: string, choice: StayChoice, t: TFunc): strin
 
 // ─── Building blocks ────────────────────────────────────────────────────────
 
-/** A tappable row in a single-choice list. Checkmark on the selected one. */
+/**
+ * A tappable row in a single-choice list. Checkmark on the selected one.
+ * A person or a stop leads with its face or flag (`leading`).
+ */
 export function ChoiceRow({
   title,
   subtitle,
+  leading,
   selected,
   onPress,
   last,
 }: {
   title: string;
   subtitle?: string;
+  leading?: ReactNode;
   selected: boolean;
   onPress: () => void;
   last?: boolean;
@@ -113,6 +118,7 @@ export function ChoiceRow({
         accessibilityLabel={subtitle ? `${title}, ${subtitle}` : title}
         style={({ pressed }) => [s.choiceRow, pressed && { opacity: 0.55 }]}
       >
+        {leading}
         <View style={s.choiceText}>
           <Text style={s.choiceTitle}>{title}</Text>
           {subtitle ? <Text style={s.choiceSub}>{subtitle}</Text> : null}

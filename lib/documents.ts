@@ -1,7 +1,8 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import type Ionicons from '@expo/vector-icons/Ionicons';
-import { deleteJourney, forgetFollowedJourney, getJourneyDocuments } from './database';
+import { deleteJourney, forgetFollowedJourney, getJourneyDocuments, type JourneyDocument } from './database';
+import type { PickedFile } from './pickFile';
 
 /**
  * Travel documents: the files a trip needs at the border and the desk.
@@ -23,26 +24,20 @@ export type DocumentKind =
   | 'receipt'
   | 'other';
 
+/** In the order the form offers them. Their names are in the translations (`docKind`). */
 export const DOCUMENT_KINDS: {
   kind: DocumentKind;
-  /** The sentence in the picker. */
-  label: string;
-  /** One word for tiles and counts: "2 tickets". */
-  short: string;
-  plural: string;
   icon: keyof typeof Ionicons.glyphMap;
-  /** Accent for the kind pill on tiles, so a wallet scans by colour. */
-  color: string;
-  /** Kept out of the wallet and its picker: the file belongs to something else (a receipt to its expense). */
+  /** Kept out of the wallet and its form: the file belongs to something else (a receipt to its expense). */
   hidden?: boolean;
 }[] = [
-  { kind: 'ticket', label: 'Flight or train ticket', short: 'Ticket', plural: 'tickets', icon: 'airplane-outline', color: '#2F80ED' },
-  { kind: 'visa', label: 'Visa or eVisa', short: 'Visa', plural: 'visas', icon: 'document-text-outline', color: '#27AE60' },
-  { kind: 'arrival', label: 'Arrival card', short: 'Arrival card', plural: 'arrival cards', icon: 'card-outline', color: '#F2994A' },
-  { kind: 'booking', label: 'Hotel or booking', short: 'Booking', plural: 'bookings', icon: 'bed-outline', color: '#9B51E0' },
-  { kind: 'insurance', label: 'Insurance', short: 'Insurance', plural: 'insurances', icon: 'shield-checkmark-outline', color: '#0FA3B1' },
-  { kind: 'receipt', label: 'Receipt', short: 'Receipt', plural: 'receipts', icon: 'receipt-outline', color: '#8E8E93', hidden: true },
-  { kind: 'other', label: 'Something else', short: 'Other', plural: 'others', icon: 'folder-outline', color: '#8E8E93' },
+  { kind: 'ticket', icon: 'airplane-outline' },
+  { kind: 'visa', icon: 'document-text-outline' },
+  { kind: 'arrival', icon: 'card-outline' },
+  { kind: 'booking', icon: 'bed-outline' },
+  { kind: 'insurance', icon: 'shield-checkmark-outline' },
+  { kind: 'receipt', icon: 'receipt-outline', hidden: true },
+  { kind: 'other', icon: 'folder-outline' },
 ];
 
 /** The documents the wallet shows: receipts live with their expenses. */
@@ -50,22 +45,35 @@ export function walletDocuments<T extends { kind: string }>(documents: T[]): T[]
   return documents.filter((d) => !kindMeta(d.kind).hidden);
 }
 
-/** "2 tickets · 1 visa · 1 booking", in the picker's order. */
-export function summarizeKinds(kinds: string[], t?: (key: string) => string): string {
-  const counts = new Map<string, number>();
-  for (const k of kinds) counts.set(k, (counts.get(k) ?? 0) + 1);
-  return DOCUMENT_KINDS
-    .filter((k) => counts.has(k.kind))
-    .map((k) => {
-      const n = counts.get(k.kind)!;
-      if (t) return `${n} ${t(`docKind.${k.kind}${n === 1 ? 'One' : 'Plural'}`)}`;
-      return `${n} ${n === 1 ? k.short.toLowerCase() : k.plural}`;
-    })
-    .join(' · ');
+/** What `count` documents of one kind are called: "ticket", "tickets". */
+export function kindWord(kind: string, count: number, t: (key: string) => string): string {
+  return t(`docKind.${kindMeta(kind).kind}${count === 1 ? 'One' : 'Plural'}`);
 }
 
 export function kindMeta(kind: string) {
   return DOCUMENT_KINDS.find((k) => k.kind === kind) ?? DOCUMENT_KINDS[DOCUMENT_KINDS.length - 1];
+}
+
+/**
+ * Whether this phone may rename or delete a document. On a friend's trip only
+ * what you added yourself: the rules refuse the rest, and it came back with
+ * the next sync.
+ */
+export function canChangeDocument(d: JourneyDocument, journey: { shared_owner_uid: string | null } | null, uid: string | null): boolean {
+  return !journey?.shared_owner_uid || !d.uploader_uid || d.uploader_uid === uid;
+}
+
+/** A file chosen on the documents page, on its way to the form (like lib/visaFile.ts). */
+let pending: PickedFile | null = null;
+
+export function setPendingDocumentFile(value: PickedFile | null): void {
+  pending = value;
+}
+
+export function consumePendingDocumentFile(): PickedFile | null {
+  const v = pending;
+  pending = null;
+  return v;
 }
 
 /** Everything under one folder, so a future "export all" is one directory. */
@@ -106,6 +114,23 @@ export function documentExists(fileName: string): boolean {
 export function removeDocumentFile(fileName: string): void {
   const file = new File(documentsDir(), fileName);
   if (file.exists) file.delete();
+}
+
+/** What leaves the phone for a shared trip has to be smaller than this (storage.rules). */
+const MAX_SHARED_BYTES = 20 * 1024 * 1024;
+
+/** Too large for the friends on a shared trip: it stays on this phone. */
+export function tooLargeToShare(uri: string): boolean {
+  return (new File(uri).size ?? 0) >= MAX_SHARED_BYTES;
+}
+
+const MIME_OF: Record<string, string> = {
+  pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', heif: 'image/heif', webp: 'image/webp', gif: 'image/gif', tif: 'image/tiff', tiff: 'image/tiff',
+};
+
+/** The type by the file's ending, for a picker that does not say. */
+export function mimeOf(name: string | null | undefined): string | null {
+  return MIME_OF[extensionOf(name ?? '')] ?? null;
 }
 
 export function isImageMime(mime: string | null | undefined): boolean {

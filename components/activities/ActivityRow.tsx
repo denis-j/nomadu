@@ -22,8 +22,8 @@ const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
  * where there is one, else the kind's symbol on a tile; the title; a grey
  * line with the place, the kind and the price; and the status as a grey
  * capsule on the right. The capsule only says; the status is changed on
- * the sheet, where the tile is big enough to hit. A done one fades, as a
- * finished stop does.
+ * the sheet, where the tile is big enough to hit. The check is for booked,
+ * as on a place to stay; a done one only fades, as a finished stop does.
  */
 export function ActivityRow({ activity: a, onPress }: { activity: Activity; onPress: () => void }) {
   const { t } = useTranslation();
@@ -58,7 +58,7 @@ export function ActivityRow({ activity: a, onPress }: { activity: Activity; onPr
         </View>
         {/* An idea is the default and says nothing; the others earn a capsule. */}
         {a.status !== 'idea' && (
-          <StatusChip label={t(`activityStatus.${a.status}`)} muted={done} icon={done ? 'checkmark' : undefined} />
+          <StatusChip label={t(`activityStatus.${a.status}`)} muted={done} icon={a.status === 'booked' ? 'checkmark' : undefined} />
         )}
       </Glass>
     </Pressable>

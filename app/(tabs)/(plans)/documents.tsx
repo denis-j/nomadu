@@ -1,46 +1,48 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
-import { WebView } from 'react-native-webview';
 import { Stack, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import { Dropdown } from '../../../components/Dropdown';
+import { EmptyState } from '../../../components/EmptyState';
 import { PillRow } from '../../../components/PillRow';
-import { Avatar, avatarPeople, type AvatarPerson } from '../../../components/TravellerAvatars';
+import { Avatar, avatarPeople } from '../../../components/TravellerAvatars';
 import { Colors } from '../../../constants/colors';
 import { showActionSheet } from '../../../lib/actionSheet';
-import { Typography, FontSize } from '../../../constants/typography';
+import { Typography } from '../../../constants/typography';
 import { useJourneyDocuments } from '../../../hooks/useJourneyDocuments';
-import { useTripVisaSuggestions } from '../../../hooks/useVisaSuggestions';
-import { OfferCard } from '../../../components/SheetRows';
+import { useTripVisaSuggestions, useVisasFromTrips } from '../../../hooks/useVisaSuggestions';
+import { OfferCard, SectionHead, SlotCard } from '../../../components/SheetRows';
 import { formatDay } from '../../../lib/days';
+import { pickFile, type FileSource } from '../../../lib/pickFile';
 import { reportError } from '../../../lib/monitoring';
+import { removeFromTrip } from '../../../lib/sharing';
 import { showToast } from '../../../lib/toast';
 import { hasNoExpiry, type UserVisa } from '../../../lib/userVisas';
 import { addVisaToTrip } from '../../../lib/visaFile';
 import { getCountryName } from '../../../utils/geography';
 import {
   addJourneyTraveller,
-  deleteJourneyTraveller,
   JourneyDocument,
   JourneyTraveller,
   renameJourneyTraveller,
   travellerLabel,
+  type TripVisaDocument,
 } from '../../../lib/database';
-import { DocumentKind, documentUri, isImageMime, isPdfMime, kindMeta, walletDocuments } from '../../../lib/documents';
+import { DocumentKind, documentUri, isImageMime, isPdfMime, kindMeta, setPendingDocumentFile, walletDocuments } from '../../../lib/documents';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useJourneyExists } from '../../../hooks/useJourneyExists';
-import { parseSyncStamp } from '../../../lib/syncTime';
-import { appLocale } from '../../../lib/i18n/locale';
+import { errorText } from '../../../lib/i18n/errorText';
 import { travellerName } from '../../../lib/i18n/translate';
 
 const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
-/** What a border desk usually asks for, offered as ready-made empty slots. */
+/** What a border desk usually asks for: the checklist of an empty wallet. */
 const STARTER_KINDS: DocumentKind[] = ['ticket', 'visa', 'arrival', 'booking'];
 
 /** 'all' or a traveller id. */
@@ -69,7 +71,7 @@ function DocumentsScreenContent() {
   const nav = useNavigation();
   const params = useLocalSearchParams<{ journeyId: string; travellerId?: string }>();
   const journeyId = Number(params.journeyId);
-  const { travellers, documents: allDocuments, owner, uid, loaded, refresh } = useJourneyDocuments(journeyId, { ensureSelf: true });
+  const { travellers, documents: allDocuments, owner, trip, uid, loaded, refresh } = useJourneyDocuments(journeyId, { ensureSelf: true });
   // Receipts belong to their expenses, not to the wallet.
   const documents = walletDocuments(allDocuments);
   const [filter, setFilter] = useState<Filter>(params.travellerId ? Number(params.travellerId) : 'all');
@@ -85,28 +87,50 @@ function DocumentsScreenContent() {
     if (filter !== 'all' && loaded && !current) setFilter('all');
   }, [filter, loaded, current]);
 
-  const addDocument = (kind?: DocumentKind, travellerId?: number | null) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    const preset = travellerId === undefined ? (current?.id ?? self?.id ?? null) : travellerId;
+  // For whoever's tab is open, otherwise for oneself.
+  const holderId = current?.id ?? self?.id ?? null;
+  const openForm = useCallback((extra: { kind: DocumentKind } | { fromFile: '1' }) => {
     router.push({
       pathname: '/(tabs)/(plans)/add-document',
       params: {
         journeyId: String(journeyId),
-        ...(kind ? { kind } : {}),
-        ...(preset !== null ? { travellerId: String(preset) } : {}),
+        ...extra,
+        ...(holderId !== null ? { travellerId: String(holderId) } : {}),
       },
     });
-  };
+  }, [router, journeyId, holderId]);
+
+  // The file first, the form after, with the file in it.
+  const addFrom = useCallback(async (source: FileSource) => {
+    try {
+      const picked = await pickFile(source);
+      if (!picked) return;
+      setPendingDocumentFile(picked);
+      openForm({ fromFile: '1' });
+    } catch (err) {
+      showToast(errorText(err, tr('addDoc.couldNotOpen')), 'error');
+    }
+  }, [openForm, tr]);
 
   useLayoutEffect(() => {
     nav.setOptions({
       headerRight: () => (
-        <Pressable hitSlop={12} onPress={() => addDocument()} accessibilityRole="button" accessibilityLabel={tr('documents.addDocument')}>
-          <Ionicons name="add" size={26} color={Colors.text} />
-        </Pressable>
+        <Dropdown
+          right
+          options={[
+            { id: 'camera', label: tr('addDoc.takePhoto'), icon: 'camera' },
+            { id: 'photos', label: tr('addDoc.fromPhotos'), icon: 'photo.on.rectangle' },
+            { id: 'files', label: tr('addDoc.fromFiles'), icon: 'doc' },
+          ]}
+          onPick={(id) => addFrom(id as FileSource)}
+        >
+          <View accessibilityRole="button" accessibilityLabel={tr('documents.addDocument')} style={styles.addButton}>
+            <Ionicons name="add" size={26} color={Colors.text} />
+          </View>
+        </Dropdown>
       ),
     });
-  }, [nav, journeyId, filter, travellers]);
+  }, [nav, addFrom, tr]);
 
   const addTraveller = () => {
     Alert.prompt(
@@ -143,14 +167,19 @@ function DocumentsScreenContent() {
   };
 
   const removeTraveller = (t: JourneyTraveller) => {
-    Alert.alert(tr('documents.removeTitle', { name: label(t) }), tr('documents.theirDocsStay'), [
+    const isMember = !!t.uid && t.uid !== uid && !!trip?.share_code;
+    Alert.alert(tr('documents.removeTitle', { name: label(t) }), tr(isMember ? 'comp.removeMemberBody' : 'documents.theirDocsStay'), [
       { text: tr('common.cancel'), style: 'cancel' },
       {
         text: tr('common.remove'),
         style: 'destructive',
         onPress: async () => {
-          await deleteJourneyTraveller(t.id);
-          setFilter('all');
+          try {
+            await removeFromTrip(trip?.sync_id, t, uid);
+            setFilter('all');
+          } catch (err) {
+            showToast(errorText(err, tr('comp.couldNotRemoveNamed', { name: label(t) })), 'error');
+          }
           refresh();
         },
       },
@@ -185,15 +214,17 @@ function DocumentsScreenContent() {
 
   const isShared = (d: JourneyDocument) => !d.former_traveller && !travellers.some((t) => t.id === d.traveller_id);
 
-  // "All": one section per traveller, shared documents last.
   // The same faces as the invite panel, keyed by traveller, for the filter
-  // pills, the group headings and the corner of every tile.
+  // pills and the group headings. Not on the tiles: the preview stays free.
   const faces = new Map(avatarPeople(travellers, uid, owner).map((p) => [p.key, p]));
   const faceOf = (t: JourneyTraveller) => faces.get(String(t.id)) ?? null;
 
+  // "All": one section per traveller, shared documents last. In one person's
+  // tab a single one without a heading, the pill says whose it is.
   const groups: { key: string; title: string | null; docs: JourneyDocument[]; traveller: JourneyTraveller | null }[] = [];
   if (current) {
-    const docs = documents.filter((d) => d.traveller_id === current.id || isShared(d));
+    // Their own first: that is what the pill was tapped for.
+    const docs = [...documents.filter((d) => d.traveller_id === current.id), ...documents.filter(isShared)];
     if (docs.length) groups.push({ key: `t${current.id}`, title: null, docs, traveller: current });
   } else {
     for (const t of shown) {
@@ -240,6 +271,20 @@ function DocumentsScreenContent() {
     ]);
   };
 
+  // The other way round: a visa filed here that is not counted in Tracking.
+  const fromTrip = useVisasFromTrips(journeyId);
+  const found = current && current.id !== self?.id ? [] : fromTrip.documents;
+  const onlyCountry = (d: TripVisaDocument) => (d.journey_countries && !d.journey_countries.includes(',') ? d.journey_countries : null);
+  const trackVisa = (d: TripVisaDocument) => {
+    // The trip's country, for when the document cannot be read; with several it could be any.
+    const country = onlyCountry(d);
+    router.push(
+      { pathname: '/(tabs)/(stats)/visa-edit', params: { documentId: String(d.id), ...(country ? { country } : {}) } },
+      // Tracking may not have been opened yet: with its first page under the sheet.
+      { withAnchor: true },
+    );
+  };
+
   return (
     <>
       <Stack.Screen options={{ title: tr('nav.documents') }} />
@@ -258,7 +303,7 @@ function DocumentsScreenContent() {
                 onLongPress: () => travellerMenu(t),
               };
             }),
-            ...(owner ? [] : [{ key: 'add', label: tr('documents.add'), icon: 'person-add-outline' as const, onPress: addTraveller }]),
+            ...(owner ? [] : [{ key: 'add', label: tr('documents.person'), icon: 'person-add-outline' as const, accessibilityLabel: tr('addDoc.someoneElseSub'), onPress: addTraveller }]),
           ]}
         />
 
@@ -274,35 +319,50 @@ function DocumentsScreenContent() {
           />
         ))}
 
+        {found.map((d) => (
+          <OfferCard
+            key={`trip-${d.id}`}
+            code={onlyCountry(d)}
+            title={tr('visaDoc.fromTrip')}
+            sub={tr('visaDoc.notCounted')}
+            action={tr('visaDoc.takeOver')}
+            onPress={() => trackVisa(d)}
+            onDismiss={() => fromTrip.hide(d)}
+          />
+        ))}
+
         {empty ? (
-          <Starter traveller={current} onPick={(kind) => addDocument(kind)} />
+          <>
+            <EmptyState
+              inline
+              icons={[{ name: 'airplane', color: '#A6B4C2' }, { name: 'document-text', color: '#4DC1FF' }, { name: 'bed', color: '#A6B4C2' }]}
+              title={tr('documents.none')}
+              subtitle={tr('documents.noneSub')}
+            />
+            <View style={styles.slots}>
+              {STARTER_KINDS.map((kind) => (
+                <SlotCard key={kind} icon={kindMeta(kind).icon} title={tr(`docKind.${kind}`)} onPress={() => openForm({ kind })} />
+              ))}
+            </View>
+          </>
         ) : (
           groups.map((g) => (
             <View key={g.key} style={styles.group}>
               {g.title && (
-                <View style={styles.groupHead}>
-                  {g.traveller && faceOf(g.traveller) ? (
-                    <Avatar person={faceOf(g.traveller)!} size={22} />
-                  ) : (
-                    <View style={[styles.groupAvatar, styles.groupAvatarShared]}>
-                      <Ionicons name={g.key === 'nameless' ? 'document-outline' : 'people'} size={11} color={Colors.text} />
-                    </View>
-                  )}
-                  <Text style={styles.groupTitle}>{g.title}</Text>
-                </View>
+                <SectionHead
+                  title={g.title}
+                  leading={g.traveller && faceOf(g.traveller)
+                    ? <Avatar person={faceOf(g.traveller)!} size={20} />
+                    : <Ionicons name={g.key === 'nameless' ? 'person-outline' : 'people'} size={18} color={Colors.textSecondary} />}
+                />
               )}
               <View style={styles.grid}>
-                {g.docs.map((d, i) => (
+                {g.docs.map((d) => (
                   <DocumentTile
                     key={d.id}
                     doc={d}
-                    // Whose it is, as a face on the thumbnail: in the All tab
-                    // the heading already says it, so only where it is mixed.
-                    face={current && !isShared(d) ? null : d.traveller_id === null ? null : faces.get(String(d.traveller_id)) ?? null}
                     // In a traveller's tab a group booking needs saying so.
                     note={current && isShared(d) ? tr('documents.everyone') : null}
-                    // Live PDF previews are web views; a handful is fine, a wall is not.
-                    preview={i < 8}
                     onPress={() => openDocument(d)}
                   />
                 ))}
@@ -310,122 +370,79 @@ function DocumentsScreenContent() {
             </View>
           ))
         )}
-
       </ScrollView>
     </>
   );
 }
 
-function DocumentTile({
-  doc,
-  face,
-  note,
-  preview,
-  onPress,
-}: {
-  doc: JourneyDocument;
-  face: AvatarPerson | null;
-  note: string | null;
-  preview: boolean;
-  onPress: () => void;
-}) {
+/** One document: its picture with nothing on it, its name, and what it is. */
+function DocumentTile({ doc, note, onPress }: { doc: JourneyDocument; note: string | null; onPress: () => void }) {
   const { t } = useTranslation();
   const meta = kindMeta(doc.kind);
   const uri = documentUri(doc.file_name);
-  const image = isImageMime(doc.mime);
-  const pdf = isPdfMime(doc.mime);
-  const added = parseSyncStamp(doc.created_at).toLocaleDateString(appLocale(), { month: 'short', day: 'numeric' });
+  const kind = t(`docKind.${meta.kind}Short`);
+  const sub = note ? `${kind} · ${note}` : kind;
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.tileWrap, pressed && { opacity: 0.7 }]}>
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${doc.title}, ${sub}`}
+      style={({ pressed }) => [styles.tileWrap, pressed && { opacity: 0.7 }]}
+    >
       <Glass {...glassProps} style={[styles.tile, !hasGlass && styles.tileFallback]}>
         <View style={styles.thumb}>
-          {image ? (
-            <Image source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
-          ) : pdf && preview ? (
-            // The first page, as iOS draws it. Touches pass through to the tile.
-            <WebView
-              source={{ uri }}
-              style={styles.thumbWeb}
-              pointerEvents="none"
-              scrollEnabled={false}
-              originWhitelist={['*']}
-              allowFileAccess
-              allowFileAccessFromFileURLs
-              allowingReadAccessToURL={uri.slice(0, uri.lastIndexOf('/'))}
-            />
+          {isImageMime(doc.mime) ? (
+            // From the top: that is where a pass or a visa says what it is.
+            <Image source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition="top" transition={150} />
           ) : (
-            <Paper icon={meta.icon} color={meta.color} />
-          )}
-          <View style={[styles.kindPill, { backgroundColor: meta.color }]}>
-            <Ionicons name={meta.icon} size={11} color="#fff" />
-            <Text style={styles.kindPillText}>{t(`docKind.${doc.kind}Short`)}</Text>
-          </View>
-          {face && (
-            <View style={styles.tileFace}>
-              <Avatar person={face} size={24} />
-            </View>
+            <>
+              <Paper icon={meta.icon} />
+              {isPdfMime(doc.mime) && Platform.OS === 'ios' && <FirstPage uri={uri} />}
+            </>
           )}
         </View>
         <View style={styles.tileText}>
           <Text style={styles.tileTitle} numberOfLines={1}>{doc.title}</Text>
-          <Text style={styles.tileSub} numberOfLines={1}>{note ? `${note} · ` : ''}{t('documents.added', { date: added })}</Text>
+          <Text style={styles.tileSub} numberOfLines={1}>{sub}</Text>
         </View>
       </Glass>
     </Pressable>
   );
 }
 
+/**
+ * The first page of a PDF as a plain picture, as wide as the tile. The image
+ * loader of iOS draws it; the web view that did before is a viewer and laid
+ * its page counter ("1 of 1") over the document. The sheet of paper below
+ * shows until the page is there, and stays where it cannot be drawn.
+ */
+function FirstPage({ uri }: { uri: string }) {
+  const [drawn, setDrawn] = useState(false);
+  return (
+    <Image
+      source={{ uri }}
+      style={[styles.page, drawn && styles.pageDrawn]}
+      contentFit="contain"
+      // Drawn at the size it is shown in: the page of a scan can be as large as a poster.
+      enforceEarlyResizing
+      // The file is on the phone already, no second copy on the disk.
+      cachePolicy="memory"
+      onLoad={() => setDrawn(true)}
+    />
+  );
+}
+
 /** A sheet of paper with faint lines, for files that have no preview. */
-function Paper({ icon, color }: { icon: keyof typeof Ionicons.glyphMap; color: string }) {
+function Paper({ icon }: { icon: keyof typeof Ionicons.glyphMap }) {
   return (
     <View style={styles.paper}>
       <View style={styles.paperSheet}>
         {[0.7, 0.5, 0.8, 0.45, 0.6].map((w, i) => (
           <View key={i} style={[styles.paperLine, { width: `${w * 100}%` }]} />
         ))}
-        <View style={[styles.paperIcon, { backgroundColor: color + '1A' }]}>
-          <Ionicons name={icon} size={20} color={color} />
+        <View style={styles.paperIcon}>
+          <Ionicons name={icon} size={20} color={Colors.text} />
         </View>
-      </View>
-    </View>
-  );
-}
-
-/**
- * The empty state is the checklist: four dashed slots for what a border desk
- * asks for. Tapping one opens the add sheet with that kind already chosen.
- */
-function Starter({ traveller, onPick }: { traveller: JourneyTraveller | null; onPick: (kind: DocumentKind) => void }) {
-  const { t } = useTranslation();
-  const who = traveller && traveller.name !== 'You' ? t('documents.whatNeeds', { name: traveller.name }) : t('documents.whatYouNeed');
-  return (
-    <View style={styles.starter}>
-      <View style={styles.starterHead}>
-        <Text style={styles.starterTitle}>{who}</Text>
-        <Text style={styles.starterSub}>
-          {t('documents.tapSlot')}
-        </Text>
-      </View>
-      <View style={styles.grid}>
-        {STARTER_KINDS.map((kind) => {
-          const meta = kindMeta(kind);
-          return (
-            <Pressable
-              key={kind}
-              onPress={() => onPick(kind)}
-              style={({ pressed }) => [styles.tileWrap, styles.slot, pressed && { opacity: 0.6 }]}
-            >
-              <View style={styles.slotIcon}>
-                <Ionicons name={meta.icon} size={22} color={Colors.text} />
-              </View>
-              <Text style={styles.slotTitle}>{t(`docKind.${kind}`)}</Text>
-              <View style={styles.slotAdd}>
-                <Ionicons name="add" size={14} color={Colors.textSecondary} />
-                <Text style={styles.slotAddText}>{t('documents.add')}</Text>
-              </View>
-            </Pressable>
-          );
-        })}
       </View>
     </View>
   );
@@ -434,19 +451,11 @@ function Starter({ traveller, onPick }: { traveller: JourneyTraveller | null; on
 const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 100, gap: 20 },
 
+  // Same box as the plus of the other pages of a trip.
+  addButton: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  slots: { gap: 10 },
+
   group: { gap: 10 },
-  groupHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 },
-  groupAvatar: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: Colors.text,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  groupAvatarShared: { backgroundColor: Colors.surfaceSecondary },
-  tileFace: { position: 'absolute', top: 8, right: 8 },
-  groupTitle: { ...Typography.sectionLabel },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -466,23 +475,10 @@ const styles = StyleSheet.create({
   // Portrait: boarding passes, eVisas and phone screenshots are all taller
   // than wide, and a landscape box showed a strip of each.
   thumb: { width: '100%', aspectRatio: 4 / 5, backgroundColor: Colors.surfaceSecondary, overflow: 'hidden' },
-  thumbWeb: { ...StyleSheet.absoluteFillObject, backgroundColor: Colors.surfaceSecondary, opacity: 0.99 },
-  kindPill: {
-    position: 'absolute',
-    left: 10,
-    bottom: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.18,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 1 },
-  },
-  kindPillText: { fontSize: FontSize.caption2, fontWeight: '700', color: '#fff', letterSpacing: 0.2 },
+  // A4, which fills the tile and runs on below it; a page of another shape
+  // stands in the middle of it, on white.
+  page: { position: 'absolute', top: 0, left: 0, right: 0, aspectRatio: 1 / Math.SQRT2 },
+  pageDrawn: { backgroundColor: Colors.white },
   tileText: { padding: 12, gap: 2 },
   tileTitle: { ...Typography.titleSmall, fontWeight: '600' },
   tileSub: { ...Typography.caption, color: Colors.textSecondary },
@@ -507,34 +503,9 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 12,
+    borderCurve: 'continuous',
+    backgroundColor: Colors.surfaceSecondary,
     alignItems: 'center',
     justifyContent: 'center',
   },
-
-  starter: { gap: 16 },
-  starterHead: { gap: 4, paddingHorizontal: 4 },
-  starterTitle: { ...Typography.titleMedium },
-  starterSub: { ...Typography.bodySmall, color: Colors.textSecondary },
-  slot: {
-    borderRadius: 20,
-    borderCurve: 'continuous',
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: Colors.border,
-    padding: 16,
-    gap: 12,
-    minHeight: 150,
-  },
-  slotIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    borderCurve: 'continuous',
-    backgroundColor: Colors.surface,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  slotTitle: { ...Typography.titleSmall, fontWeight: '500', flex: 1 },
-  slotAdd: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  slotAddText: { ...Typography.caption, fontWeight: '600', color: Colors.textSecondary },
 });

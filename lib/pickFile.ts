@@ -1,5 +1,6 @@
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import { mimeOf } from './documents';
 
 /** A file the user chose, still where the picker put it. */
 export interface PickedFile {
@@ -24,7 +25,7 @@ export async function pickFile(source: FileSource, quality = 0.9): Promise<Picke
     });
     if (res.canceled || !res.assets[0]) return null;
     const a = res.assets[0];
-    return { uri: a.uri, name: a.name ?? null, mime: a.mimeType ?? null };
+    return { uri: a.uri, name: a.name ?? null, mime: a.mimeType ?? mimeOf(a.name ?? a.uri) };
   }
   if (source === 'camera') {
     const perm = await ImagePicker.requestCameraPermissionsAsync();

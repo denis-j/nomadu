@@ -16,6 +16,7 @@ import { getJourneyWithLegs, updateJourneyLeg, parseDate, type TransportType } f
 import { cityCoords } from '../../../lib/geocoding';
 import { getCountryCode } from '../../../utils/geography';
 import { showToast } from '../../../lib/toast';
+import { errorText } from '../../../lib/i18n/errorText';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormCard, FormField } from '../../../components/FormField';
@@ -145,10 +146,10 @@ export default function EditStopScreen() {
       close();
       showToast(t('plans.stopUpdated'));
     } catch (err) {
-      console.error('Failed to update leg:', err);
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       setSaving(false);
     }
-  }, [params, startDate, endDate, transport, notes, close]);
+  }, [params, startDate, endDate, transport, notes, close, t]);
 
   if (!complete) return <MissingRoute title={t('nav.editStop')} message={t('plans.stopGone')} />;
 

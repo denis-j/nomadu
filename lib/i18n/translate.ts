@@ -20,13 +20,14 @@ export function translateIn(language: Language, key: string, params?: Record<str
 }
 
 /**
- * A traveller as shown on screen. "You", "Your friend" and "Someone" are
+ * A traveller as shown on screen. "You", "Your friend", "Friend" and "Someone" are
  * stored labels the code compares against (lib/database.ts travellerLabel),
  * so they stay English inside and only turn into "Du" here.
  */
 export function travellerName(label: string): string {
   if (label === 'You') return translate('comp.you');
   if (label === 'Your friend') return translate('comp.yourFriend');
+  if (label === 'Friend') return translate('comp.friend');
   if (label === 'Someone') return translate('comp.someone');
   return label;
 }

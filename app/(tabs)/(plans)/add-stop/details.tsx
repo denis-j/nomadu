@@ -11,6 +11,7 @@ import { TransportPicker } from '../../../../components/TransportPicker';
 import { insertJourneyLeg, updateJourneyLeg, parseDate, type TransportType } from '../../../../lib/database';
 import { cityCoords } from '../../../../lib/geocoding';
 import { getCountryCode } from '../../../../utils/geography';
+import { errorText } from '../../../../lib/i18n/errorText';
 import { showToast } from '../../../../lib/toast';
 import { track } from '../../../../lib/analytics';
 import { useTranslation } from '../../../../contexts/LanguageContext';
@@ -71,7 +72,7 @@ export default function AddStopDetailsScreen() {
       close();
       showToast(isEditing ? t('plans.stopUpdated') : t('addStop.stopAdded'));
     } catch (err) {
-      console.error('Failed to save leg:', err);
+      showToast(errorText(err, t('plans.couldNotSave')), 'error');
       savingRef.current = false;
       setSaving(false);
     }

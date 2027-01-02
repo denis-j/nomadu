@@ -25,11 +25,13 @@ export function forgetActivities(): void {
 export function useJourneyActivities(journeySyncId: string | null | undefined, stopSyncIds?: (string | null)[]) {
   const key = journeySyncId ?? '';
   const [activities, setActivities] = useState<LocalActivity[]>(() => lastRead.get(key) ?? []);
-  const [loaded, setLoaded] = useState(() => lastRead.has(key));
+  // Which one has been read: without an id, while the trip itself is still being read, nothing is known of it yet.
+  const [readKey, setReadKey] = useState(() => (lastRead.has(key) ? key : null));
+  const loaded = readKey === key;
 
   const refresh = useCallback(async () => {
     if (!journeySyncId) {
-      setLoaded(true);
+      setReadKey('');
       return;
     }
     try {
@@ -39,7 +41,7 @@ export function useJourneyActivities(journeySyncId: string | null | undefined, s
     } catch (error) {
       console.error('Failed to load activities:', error);
     } finally {
-      setLoaded(true);
+      setReadKey(journeySyncId);
     }
   }, [journeySyncId]);
 

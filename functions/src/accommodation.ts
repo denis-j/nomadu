@@ -43,6 +43,7 @@ import {
   type AccommodationStatus,
 } from '../../lib/accommodationModel';
 import { ApiError, send, type Caller } from './api';
+import { stampAfter } from './stamp';
 
 // ─── Storage ─────────────────────────────────────────────────────────────────
 
@@ -97,7 +98,7 @@ async function storePlan(uid: string, plan: AccommodationPlan, existing: Firebas
     notes: plan.notes,
     local_id: existing?.local_id ?? null,
     created_by: existing?.created_by ?? 'agent',
-    updated_at: Timestamp.now(),
+    updated_at: stampAfter(existing?.updated_at),
     synced_at: FieldValue.serverTimestamp(),
     deleted: false,
   });
@@ -214,11 +215,10 @@ export async function accommodationSummaries(uid: string): Promise<Map<string, A
  * field, so nothing is lost that an admin could not bring back.
  */
 export async function tombstonePlansForStops(uid: string, stopIds: string[]): Promise<void> {
-  const now = Timestamp.now();
   for (const stopId of stopIds) {
     const ref = plansCol(uid).doc(stopId);
     const snap = await ref.get();
-    if (snap.exists && snap.get('deleted') !== true) await ref.update({ deleted: true, updated_at: now, synced_at: FieldValue.serverTimestamp() });
+    if (snap.exists && snap.get('deleted') !== true) await ref.update({ deleted: true, updated_at: stampAfter(snap.get('updated_at')), synced_at: FieldValue.serverTimestamp() });
   }
 }
 
@@ -312,7 +312,7 @@ async function route(caller: Caller, req: Request, res: Response, journeyId: str
     }
     if (req.method === 'DELETE') {
       require();
-      await plansCol(uid).doc(stopId).update({ deleted: true, updated_at: Timestamp.now(), synced_at: FieldValue.serverTimestamp() });
+      await plansCol(uid).doc(stopId).update({ deleted: true, updated_at: stampAfter(raw?.updated_at), synced_at: FieldValue.serverTimestamp() });
       send(res, 200, { ok: true });
       return;
     }

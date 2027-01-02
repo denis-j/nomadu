@@ -97,8 +97,9 @@ function regionFor(pins: MapPin[], singleSpan: number) {
   return {
     latitude: (minLat + maxLat) / 2,
     longitude: (minLng + maxLng) / 2,
-    latitudeDelta: Math.max(PLACE_SPAN, (maxLat - minLat) * 1.8),
-    longitudeDelta: Math.max(PLACE_SPAN, (maxLng - minLng) * 1.8),
+    // Never more than the whole earth: MapKit refuses such a region, and a trip from Lima to Tokyo would ask for one.
+    latitudeDelta: Math.min(180, Math.max(PLACE_SPAN, (maxLat - minLat) * 1.8)),
+    longitudeDelta: Math.min(360, Math.max(PLACE_SPAN, (maxLng - minLng) * 1.8)),
   };
 }
 

@@ -26,7 +26,8 @@ export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 export const EXPENSE_CATEGORY_ICONS: Record<ExpenseCategory, string> = {
   food: 'restaurant-outline',
   drinks: 'wine-outline',
-  transport: 'car-outline',
+  // Neither a car nor a plane: it stands for the taxi and for the flight.
+  transport: 'navigate-outline',
   stay: 'bed-outline',
   activity: 'ticket-outline',
   groceries: 'basket-outline',
@@ -135,6 +136,15 @@ export function keptShares(existing: Pick<Expense, 'amount' | 'currency' | 'shar
 export function shareOf(expense: Pick<Expense, 'shares'>, travellerId: string | null): number {
   if (!travellerId) return 0;
   return expense.shares.find((s) => s.traveller_id === travellerId)?.amount ?? 0;
+}
+
+/**
+ * Whether money is a matter between people here. Not for somebody alone on
+ * the trip, unless an expense still names another who has left since.
+ */
+export function betweenPeople(travellerIds: string[], expenses: Pick<Expense, 'paid_by' | 'shares'>[]): boolean {
+  const named = expenses.flatMap((e) => [e.paid_by, ...e.shares.map((s) => s.traveller_id)]);
+  return new Set([...travellerIds, ...named].filter(Boolean)).size > 1;
 }
 
 // ─── Sums ────────────────────────────────────────────────────────────────────
@@ -369,6 +379,20 @@ export function stopIdForDate(stops: { id: string | null; start_date: string; en
   return stops.find((s) => s.id && s.start_date <= date && date <= s.end_date)?.id ?? null;
 }
 
+/**
+ * The stop somebody picked by hand for an expense, null for "no stop".
+ * Undefined while it goes with the day: it is the day's own stop, or one
+ * that has been removed from the trip since. A stay keeps its stop whatever
+ * the day: it is paid before or after, and the bed does not move.
+ */
+export function pickedStop(expense: Pick<Expense, 'stop_id' | 'date' | 'category'>, stops: { id: string | null; start_date: string; end_date: string }[]): string | null | undefined {
+  const { stop_id } = expense;
+  const onTrip = stop_id !== null && stops.some((s) => s.id === stop_id);
+  if (onTrip && expense.category === 'stay') return stop_id;
+  if (stop_id === stopIdForDate(stops, expense.date)) return undefined;
+  return stop_id === null || onTrip ? stop_id : undefined;
+}
+
 /** What titles say, English and German, whole words (a plural "s" is fine); the first list that knows one wins. */
 const CATEGORY_WORDS: [ExpenseCategory, string[]][] = [
   ['transport', [
@@ -415,19 +439,15 @@ export function formatAmount(amount: number): string {
   return amount.toLocaleString(appLocale(), { minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 });
 }
 
-/** The sign a currency is written with, where there is one people know: € for EUR. */
-const SIGN_OF: Record<string, string> = { EUR: '€', USD: '$', GBP: '£', JPY: '¥', THB: '฿', VND: '₫', KRW: '₩', INR: '₹', PHP: '₱' };
-
 /**
- * An amount for a small tile: whole units, and the sign in front where the
- * currency has one ("€1,235"), else the code after it. The tiles had room
- * for about eight characters and "1,234.56 EUR" was cut; the exact amount
- * stays in the list.
+ * An amount for a small tile: whole units, the code set apart as the unit,
+ * the way every list, card and sheet writes money ("643 EUR"). Cents do not
+ * fit into a tile and stay in the list; only a few euros keep them, where
+ * rounding would say something else.
  */
-export function tileAmount(amount: number, currency: string): { value: string; unit?: string } {
-  const whole = Math.round(amount).toLocaleString(appLocale());
-  const sign = SIGN_OF[currency];
-  return sign ? { value: `${sign}${whole}` } : { value: whole, unit: currency };
+export function tileAmount(amount: number, currency: string): { value: string; unit: string } {
+  const value = Math.abs(amount) < 10 ? formatAmount(amount) : Math.round(amount).toLocaleString(appLocale());
+  return { value, unit: currency };
 }
 
 /** Newest day first, then the newest edit first, so a dinner typed in a moment ago is on top. */

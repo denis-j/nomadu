@@ -1,21 +1,24 @@
-import { useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
+import { Flag } from '../../../components/Flag';
 import { FormScrollView } from '../../../components/FormScrollView';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
-import { Card, SectionLabel, SwitchRow, visaFormStyles } from '../../../components/visaForm';
+import { Card, ChoiceRow, SectionLabel, SwitchRow, visaFormStyles } from '../../../components/visaForm';
 import { useTranslation } from '../../../contexts/LanguageContext';
-import { useAccommodation } from '../../../hooks/useAccommodations';
+import { useAccommodation, useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { nightsBetween, type AccommodationOption, type AccommodationPlan } from '../../../lib/accommodationModel';
 import { changeAccommodation, newPlaceId } from '../../../lib/accommodations';
 import { track } from '../../../lib/analytics';
 import { currencyForCountry } from '../../../lib/currencies';
+import { getJourneyWithLegs, type JourneyLeg } from '../../../lib/database';
+import { formatDayRange } from '../../../lib/days';
 import { errorText } from '../../../lib/i18n/errorText';
 import { askToReplace } from '../../../components/stayText';
-import { editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, totalPrice, touched, type BookingFields, type Money, type PlaceFields } from '../../../lib/stayPlan';
+import { editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, isBooked, totalPrice, touched, type BookingFields, type Money, type PlaceFields } from '../../../lib/stayPlan';
 import { showToast } from '../../../lib/toast';
 
 type Params = {
@@ -28,6 +31,8 @@ type Params = {
   optionId?: string;
   /** '1' for the booking of that place, or one that has none on the list. */
   booked?: string;
+  /** The journey's local id, for a new place added from the whole trip: the form then asks which stop it is for. */
+  journeyId?: string;
 };
 
 /**
@@ -45,6 +50,7 @@ export default function PlaceFormSheet() {
   if (!params.stopSyncId || !params.journeySyncId || !params.start || !params.end) return <MissingRoute title={t('plans.place')} message={t('plans.stayGone')} />;
   if (!loaded) return <Stack.Screen options={{ title }} />;
   if ((params.optionId && !place) || (params.booked === '1' && !plan)) return <MissingRoute title={t('plans.place')} message={t('plans.placeGone')} />;
+  if (params.journeyId && !place && params.booked !== '1') return <NewPlaceOfTrip title={title} params={params} />;
   // Not keyed by the plan's version: a sync arriving while typing emptied the form.
   return params.booked === '1'
     ? <BookingForm key="booking" title={title} plan={plan!} place={place} params={params} />
@@ -76,7 +82,52 @@ function useSave(params: Params) {
   return { saving, save };
 }
 
-function PlaceForm({ title, plan, place, params }: { title: string; plan: AccommodationPlan | null; place: AccommodationOption | null; params: Params }) {
+/** A new place seen from the whole trip: the stop the page suggests is picked, every other one is a tap away. */
+function NewPlaceOfTrip({ title, params }: { title: string; params: Params }) {
+  const { t } = useTranslation();
+  const journeyId = Number(params.journeyId);
+  const { plans, loaded } = useJourneyAccommodations(journeyId);
+  const [legs, setLegs] = useState<JourneyLeg[] | null>(null);
+  const [stopId, setStopId] = useState(params.stopSyncId);
+  useEffect(() => {
+    getJourneyWithLegs(journeyId)
+      .then((journey) => setLegs((journey?.legs ?? []).filter((l) => l.sync_id)))
+      // Without the others it is still the form for the one stop.
+      .catch(() => setLegs([]));
+  }, [journeyId]);
+
+  if (!legs || !loaded) return <Stack.Screen options={{ title }} />;
+  const leg = legs.find((l) => l.sync_id === stopId);
+  const chosen = leg ? { ...params, stopSyncId: stopId, start: leg.start_date, end: leg.end_date, countryCode: leg.country_code } : params;
+  return (
+    <PlaceForm title={title} plan={plans.get(chosen.stopSyncId) ?? null} place={null} params={chosen}>
+      {leg && legs.length > 1 && (
+        <>
+          <SectionLabel>{t('activities.stop')}</SectionLabel>
+          <Card>
+            {legs.map((l, i) => {
+              const plan = plans.get(l.sync_id!);
+              return (
+                <ChoiceRow
+                  key={l.sync_id}
+                  leading={<Flag code={l.country_code} size={18} />}
+                  title={l.city}
+                  subtitle={[formatDayRange(l.start_date, l.end_date), plan && isBooked(plan) ? t('stays.booked') : null].filter(Boolean).join(' · ')}
+                  selected={l.sync_id === stopId}
+                  onPress={() => setStopId(l.sync_id!)}
+                  last={i === legs.length - 1}
+                />
+              );
+            })}
+          </Card>
+        </>
+      )}
+    </PlaceForm>
+  );
+}
+
+/** `children` is what only a new place is asked, after what it is and costs. */
+function PlaceForm({ title, plan, place, params, children }: { title: string; plan: AccommodationPlan | null; place: AccommodationOption | null; params: Params; children?: ReactNode }) {
   const { t } = useTranslation();
   const { saving, save } = useSave(params);
   const known = place && totalPrice(place, nightsBetween(place.check_in, place.check_out));
@@ -87,20 +138,27 @@ function PlaceForm({ title, plan, place, params }: { title: string; plan: Accomm
   const [address, setAddress] = useState(place?.address ?? '');
   const [total, setTotal] = useState(amountText(known?.amount ?? null));
   const [currency, setCurrency] = useState(place?.currency ?? '');
+  // Another stop picked below: its currency, unless one was chosen by hand.
+  const [offered, setOffered] = useState(suggested);
+  if (offered !== suggested) {
+    setOffered(suggested);
+    if (!place && currency === offered) setCurrency(suggested);
+  }
   const [notes, setNotes] = useState(place?.notes ?? '');
   const [booked, setBooked] = useState(false);
   const [checkIn, setCheckIn] = useState('');
+  const [checkOut, setCheckOut] = useState('');
   const [reference, setReference] = useState('');
 
   const fields: PlaceFields = { name: text(name), url: parseLink(url), address: text(address), total: money(total, currency), notes: text(notes) };
   const [opened] = useState(fields);
-  const close = useDiscardGuard(useChanged([name, url, address, total, total && currency, notes, booked, booked && checkIn, booked && reference]), { saving });
+  const close = useDiscardGuard(useChanged([name, url, address, total, total && currency, notes, booked, booked && checkIn, booked && checkOut, booked && reference]), { saving });
 
   const file = () => {
     const now = new Date().toISOString();
     const id = newPlaceId();
     save(
-      (p) => (place ? editPlace(p, place.id, touched(opened, fields), now) : fileNewPlace(p, id, fields, booked ? { check_in_info: text(checkIn), booking_reference: text(reference) } : null, now)),
+      (p) => (place ? editPlace(p, place.id, touched(opened, fields), now) : fileNewPlace(p, id, fields, booked ? { check_in_info: text(checkIn), check_out_info: text(checkOut), booking_reference: text(reference) } : null, now)),
       () => {
         if (!place) track({ name: 'accommodation_option_added' });
         close();
@@ -122,6 +180,8 @@ function PlaceForm({ title, plan, place, params }: { title: string; plan: Accomm
           <MoneyRow label={t('stays.totalPrice')} amount={total} currency={currency} suggested={suggested} onCommit={(a, c) => { setTotal(a); setCurrency(c); }} live last />
         </Card>
 
+        {children}
+
         {!place && (
           <Card>
             <SwitchRow title={t('stays.alreadyBooked')} value={booked} onChange={(v) => { Haptics.selectionAsync(); setBooked(v); }} last />
@@ -132,14 +192,14 @@ function PlaceForm({ title, plan, place, params }: { title: string; plan: Accomm
             <SectionLabel>{t('plans.atTheDoor')}</SectionLabel>
             <Card>
               <TextArea value={checkIn} onCommit={setCheckIn} live placeholder={t('stays.checkInPlaceholder')} />
+              <TextArea value={checkOut} onCommit={setCheckOut} live placeholder={t('stays.checkOutPlaceholder')} />
               <TextRow label={t('stays.bookingNumber')} value={reference} onCommit={setReference} live autoCapitalize="characters" last />
             </Card>
           </>
         )}
 
-        <SectionLabel>{t('plans.notes')}</SectionLabel>
         <Card>
-          <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} last />
+          <TextArea value={notes} onCommit={setNotes} live placeholder={t('stays.notesPlaceholder')} last />
         </Card>
       </FormScrollView>
     </>
@@ -199,21 +259,21 @@ function BookingForm({ title, plan, place, params }: { title: string; plan: Acco
         <Card>
           <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live autoCapitalize="words" />
           <TextArea value={checkIn} onCommit={setCheckIn} live placeholder={t('stays.checkInPlaceholder')} />
-          {b?.check_out_info ? <TextArea value={checkOut} onCommit={setCheckOut} live placeholder={t('plans.checkOut')} /> : null}
+          <TextArea value={checkOut} onCommit={setCheckOut} live placeholder={t('stays.checkOutPlaceholder')} />
           {b?.provider_contact ? <TextRow label={t('plans.contact')} value={contact} onCommit={setContact} live /> : null}
           <TextRow label={t('stays.bookingNumber')} value={reference} onCommit={setReference} live autoCapitalize="characters" last />
         </Card>
 
-        <SectionLabel>{t('plans.place')}</SectionLabel>
+        {/* What was paid alone names itself. */}
+        {place || b?.booking_url ? <SectionLabel>{t('plans.place')}</SectionLabel> : null}
         <Card>
           {place ? <TextRow label={t('plans.name')} value={name} onCommit={setName} live autoCapitalize="words" /> : null}
           {b?.booking_url ? <TextRow label={t('plans.link')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" /> : null}
           <MoneyRow label={t('plans.paid')} amount={paid} currency={currency} suggested={suggested} onCommit={(a, c) => { setPaid(a); setCurrency(c); }} live last />
         </Card>
 
-        <SectionLabel>{t('plans.notes')}</SectionLabel>
         <Card>
-          <TextArea value={notes} onCommit={setNotes} live placeholder={t('plans.notes')} last />
+          <TextArea value={notes} onCommit={setNotes} live placeholder={t('stays.notesPlaceholder')} last />
         </Card>
       </FormScrollView>
     </>

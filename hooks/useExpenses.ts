@@ -1,10 +1,13 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
+import { useJourneyAccommodations } from './useAccommodations';
 import { useCloudRefresh } from './useCloudRefresh';
 import { useJourneyDocuments } from './useJourneyDocuments';
 import { avatarPeople, type AvatarPerson } from '../components/TravellerAvatars';
+import { getMeta, setMeta, type JourneyLeg } from '../lib/database';
 import { getExpensesForJourney, type LocalExpense } from '../lib/expenses';
 import { sortExpenses } from '../lib/expenseModel';
+import { paidStays, type PaidStay } from '../lib/paidStays';
 import { travellerName } from '../lib/i18n/translate';
 
 type JourneyPeople = ReturnType<typeof useJourneyDocuments>;
@@ -58,11 +61,13 @@ export function forgetExpenses(): void {
 export function useJourneyExpenses(journeySyncId: string | null | undefined) {
   const key = journeySyncId ?? '';
   const [expenses, setExpenses] = useState<LocalExpense[]>(() => lastRead.get(key) ?? []);
-  const [loaded, setLoaded] = useState(() => lastRead.has(key));
+  // Which one has been read: without an id, while the trip itself is still being read, nothing is known of it yet.
+  const [readKey, setReadKey] = useState(() => (lastRead.has(key) ? key : null));
+  const loaded = readKey === key;
 
   const refresh = useCallback(async () => {
     if (!journeySyncId) {
-      setLoaded(true);
+      setReadKey('');
       return;
     }
     try {
@@ -72,7 +77,7 @@ export function useJourneyExpenses(journeySyncId: string | null | undefined) {
     } catch (error) {
       console.error('Failed to load expenses:', error);
     } finally {
-      setLoaded(true);
+      setReadKey(journeySyncId);
     }
   }, [journeySyncId]);
 
@@ -80,6 +85,41 @@ export function useJourneyExpenses(journeySyncId: string | null | undefined) {
   useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
 
   return { expenses, loaded, refresh, setExpenses };
+}
+
+/** The ones waved away, next to the data they are about (like the visas in lib/visaFile.ts), so they go with it when the account changes. */
+const HIDDEN_KEY = 'stay_expenses_hidden';
+
+async function hiddenStays(): Promise<string[]> {
+  try {
+    const list = JSON.parse((await getMeta(HIDDEN_KEY)) ?? '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The paid places that could become an expense (lib/paidStays.ts), and
+ * waving one away. `ready` is false until it is known which there are, so
+ * the page does not jump when an offer turns up.
+ */
+export function useStayOffers(journeyId: number, legs: JourneyLeg[], expenses: LocalExpense[]) {
+  const { plans, loaded } = useJourneyAccommodations(journeyId);
+  const [hidden, setHidden] = useState<string[] | null>(null);
+  useEffect(() => {
+    hiddenStays().then(setHidden);
+  }, []);
+
+  const offers = useMemo(() => (hidden ? paidStays(legs, plans, expenses, hidden) : []), [legs, plans, expenses, hidden]);
+
+  const hide = useCallback(async (offer: PaidStay) => {
+    setHidden((list) => [...(list ?? []), offer.key]);
+    const stored = await hiddenStays();
+    if (!stored.includes(offer.key)) await setMeta(HIDDEN_KEY, JSON.stringify([...stored, offer.key]));
+  }, []);
+
+  return { offers, ready: loaded && hidden !== null, hide };
 }
 
 function same(a: LocalExpense[], b: LocalExpense[]): boolean {

@@ -11,10 +11,14 @@ import {
   isBlockedHostname,
   isShortTikTok,
   linkFrom,
+  parseHeadings,
   parseOEmbed,
   parseOpenGraph,
+  parseTikTokPage,
+  parseYouTubeDescription,
   publicAddresses,
   stopsFrom,
+  unwrapInstagram,
 } from '../src/linkImport';
 import { buildActivitySuggestionPrompt, buildLinkImportPrompt, coerceActivitySuggestions, titleKey } from '../src/prompts';
 
@@ -198,5 +202,48 @@ describe('model output, checked', () => {
     assert.match(q, /id "s1": Hanoi, Vietnam/);
     assert.match(q, /thumbnail/);
     assert.doesNotMatch(q, /```/);
+  });
+});
+
+// ─── What the preview tags leave out ─────────────────────────────────────────
+
+describe('the text from the page itself', () => {
+  const tiktok = (detail: unknown) =>
+    `<html><head><title>TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({ __DEFAULT_SCOPE__: { 'webapp.video-detail': detail } })}</script></body></html>`;
+
+  test('TikTok: caption and author', () => {
+    const page = tiktok({ statusCode: 0, itemInfo: { itemStruct: { desc: '6 cozy cafes in Lisbon ☕️\n1. Dear Breakfast', author: { nickname: 'Marine' } } } });
+    assert.deepEqual(parseTikTokPage(page), { exists: true, caption: '6 cozy cafes in Lisbon ☕️ 1. Dear Breakfast', author: 'Marine' });
+  });
+
+  test('TikTok: a deleted video is known as gone, a page without data is not', () => {
+    assert.deepEqual(parseTikTokPage(tiktok({ statusCode: 10204, statusMsg: "item doesn't exist" })), { exists: false, caption: null, author: null });
+    assert.equal(parseTikTokPage('<html><body>Please verify</body></html>'), null);
+    assert.equal(parseTikTokPage('<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{broken</script>'), null);
+    assert.equal(parseTikTokPage(tiktok(undefined)), null);
+  });
+
+  test('YouTube: the whole description, with quotes and line breaks', () => {
+    const html = '<meta property="og:description" content="The 10 best things..."><script>var x = {"videoDetails":{"shortDescription":"The \\"10\\" best:\\n1. Wat Arun\\n2. Chatuchak","isCrawlable":true}}</script>';
+    assert.equal(parseYouTubeDescription(html), 'The "10" best: 1. Wat Arun 2. Chatuchak');
+    assert.equal(parseYouTubeDescription('<html></html>'), null);
+  });
+
+  test('article headings: tags and repeats dropped, entities decoded', () => {
+    assert.equal(
+      parseHeadings('<h1>20 cafes</h1><h2 class="x"><span>1.</span> Crate Caf&#233;</h2><p>text</p><h3>2. Milk &amp; Madu</h3><h2>2. Milk &amp; Madu</h2><h2> </h2>'),
+      '1. Crate Café · 2. Milk & Madu',
+    );
+    assert.equal(parseHeadings('<p>nothing</p>'), null);
+  });
+
+  test('Instagram: likes, name and date are not part of the caption', () => {
+    assert.deepEqual(unwrapInstagram('54 likes, 0 comments - batik_restaurant_bar on March 25, 2022: "BATIK is a place. "Try" the curry".'), {
+      author: 'batik_restaurant_bar',
+      caption: 'BATIK is a place. "Try" the curry',
+    });
+    assert.deepEqual(unwrapInstagram('1,234 likes, 5 comments - anna.b on May 2, 2026: "Hanoi eats'), { author: 'anna.b', caption: 'Hanoi eats' });
+    assert.deepEqual(unwrapInstagram('See photos from Hanoi'), { author: null, caption: 'See photos from Hanoi' });
+    assert.deepEqual(unwrapInstagram(null), { author: null, caption: null });
   });
 });

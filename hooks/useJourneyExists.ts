@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getJourneyWithLegs } from '../lib/database';
+import { useCloudRefresh } from './useCloudRefresh';
 
 /**
  * False once it is known that there is no such trip, true or null otherwise.
@@ -12,16 +13,20 @@ import { getJourneyWithLegs } from '../lib/database';
 export function useJourneyExists(journeyId: number): boolean | null {
   const valid = Number.isFinite(journeyId) && journeyId > 0;
   const [exists, setExists] = useState<boolean | null>(valid ? null : false);
-  useEffect(() => {
+  const shown = useRef(journeyId);
+  const look = useCallback(() => {
+    shown.current = journeyId;
     if (!valid) {
       setExists(false);
       return;
     }
-    let cancelled = false;
-    getJourneyWithLegs(journeyId)
-      .then((j) => { if (!cancelled) setExists(!!j && !j.deleted); })
-      .catch(() => { if (!cancelled) setExists(false); });
-    return () => { cancelled = true; };
+    getJourneyWithLegs(journeyId).then(
+      (j) => { if (shown.current === journeyId) setExists(!!j && !j.deleted); },
+      () => { if (shown.current === journeyId) setExists((known) => known ?? false); },
+    );
   }, [journeyId, valid]);
+  useEffect(look, [look]);
+  // A friend stopped sharing it, or took us off it, while it is open here.
+  useCloudRefresh(look);
   return exists;
 }

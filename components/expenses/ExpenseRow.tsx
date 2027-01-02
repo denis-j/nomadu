@@ -12,17 +12,24 @@ const hasGlass = isLiquidGlassAvailable();
 const Glass = hasGlass ? GlassView : View;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
+/** Two lines for a name, as the things to do have. A word as long as the line would break inside on the second, so it gets one and is cut at the end. */
+const linesFor = (title: string) => (title.split(/\s+/).some((w) => w.length > 15) ? 1 : 2);
+
 /**
  * One expense as a row card, like a thing to do: the receipt as the
  * picture where there is one, else the category's symbol on a tile; the
- * title; a grey line with who paid and how it is split; the amount on the
- * right, and under it this person's part when it was split.
+ * title; a grey line with who paid, and how it is split unless the right
+ * side says so; the amount on the right, and under it this person's part
+ * when it was split. Alone on the trip who paid is no question, and the
+ * grey line names the kind and the city.
  */
 export function ExpenseRow({
   expense: e,
   receiptUri,
   nameOf,
   meId,
+  alone = false,
+  city = null,
   onPress,
 }: {
   expense: Expense;
@@ -32,6 +39,10 @@ export function ExpenseRow({
   nameOf: (travellerId: string | null) => string;
   /** The account's own traveller id, for "your part". */
   meId: string | null;
+  /** Nobody to share with. */
+  alone?: boolean;
+  /** Where it was, for the grey line when `alone`. */
+  city?: string | null;
   onPress: () => void;
 }) {
   const { t } = useTranslation();
@@ -43,6 +54,11 @@ export function ExpenseRow({
       : t('expenses.splitWays', { count: e.shares.length });
   const mine = shareOf(e, meId);
   const showMine = e.shares.length > 1 && mine > 0;
+  const kind = t(`expenseCat.${e.category}`);
+  const paid = e.paid_by === meId ? t('expenses.youPaid') : t('expenses.paidByName', { name: payer });
+  const sub = alone
+    ? [kind !== e.title && kind, city].filter(Boolean).join(' · ')
+    : showMine ? paid : `${paid} · ${split}`;
 
   return (
     <Pressable
@@ -60,8 +76,8 @@ export function ExpenseRow({
           </View>
         )}
         <View style={styles.text}>
-          <Text style={styles.title} numberOfLines={1}>{e.title}</Text>
-          <Text style={styles.sub} numberOfLines={1}>{e.paid_by === meId ? t('expenses.youPaid') : t('expenses.paidByName', { name: payer })} · {split}</Text>
+          <Text style={styles.title} numberOfLines={linesFor(e.title)}>{e.title}</Text>
+          {sub ? <Text style={styles.sub} numberOfLines={1}>{sub}</Text> : null}
         </View>
         <View style={styles.right}>
           <Text style={styles.amount}>{formatAmount(e.amount)} <Text style={styles.currency}>{e.currency}</Text></Text>

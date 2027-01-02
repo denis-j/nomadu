@@ -159,13 +159,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    borderWidth: 1.5,
-    borderColor: 'transparent',
   },
   discFallback: {
     backgroundColor: Colors.surfaceSecondary,
   },
+  // Only the owner has a ring. A see-through one on everybody else kept the
+  // picture inside it, and the round face came out with four straight sides.
   discOwner: {
+    borderWidth: 1.5,
     borderColor: Colors.text,
   },
   initials: {

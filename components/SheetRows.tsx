@@ -98,12 +98,18 @@ export function LinkCard({
 
 /**
  * A section's heading, the same grey uppercase label as `SectionLabel`,
- * with room on the right for one small control: a sort, an "Edit".
+ * with room on the right for one small control: a sort, an "Edit". A group
+ * that belongs to a stop or a person starts with its flag or face
+ * (`leading`) and may say when (`meta`) after the name.
  */
-export function SectionHead({ title, right }: { title: string; right?: React.ReactNode }) {
+export function SectionHead({ title, leading, meta, right }: { title: string; leading?: React.ReactNode; meta?: string; right?: React.ReactNode }) {
   return (
     <View style={styles.sectionHead}>
-      <Text style={styles.sectionTitle}>{title}</Text>
+      <View style={styles.sectionName}>
+        {leading}
+        <Text style={styles.sectionTitle} numberOfLines={1}>{title}</Text>
+        {meta ? <Text style={styles.sectionMeta} numberOfLines={1}>{meta}</Text> : null}
+      </View>
       {right}
     </View>
   );
@@ -274,7 +280,9 @@ const styles = StyleSheet.create({
 
   // Same words as visaForm's SectionLabel, in a row with a control.
   sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 20 },
-  sectionTitle: { ...Typography.sectionLabel },
+  sectionName: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sectionTitle: { ...Typography.sectionLabel, flexShrink: 1 },
+  sectionMeta: { ...Typography.cardMeta, color: Colors.textTertiary },
   sectionControl: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   sectionControlText: { ...Typography.label, fontWeight: '600', color: Colors.textSecondary },
 

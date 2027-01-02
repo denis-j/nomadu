@@ -21,6 +21,9 @@ export class Timestamp {
     const ms = d.getTime();
     return new Timestamp(Math.floor(ms / 1000), (ms % 1000) * 1_000_000);
   }
+  static fromMillis(ms: number): Timestamp {
+    return Timestamp.fromDate(new Date(ms));
+  }
   toDate(): Date {
     return new Date(this.seconds * 1000 + Math.floor(this.nanoseconds / 1_000_000));
   }
@@ -100,6 +103,9 @@ class DocumentReference {
   get id(): string {
     return this.path.split('/').pop()!;
   }
+  collection(name: string): CollectionReference {
+    return new CollectionReference(`${this.path}/${name}`);
+  }
   async get(): Promise<DocumentSnapshot> {
     return new DocumentSnapshot(this, store.get(this.path));
   }
@@ -163,12 +169,14 @@ class Firestore {
     get: (target: DocumentReference | Query) => Promise<unknown>;
     set: (ref: DocumentReference, data: Data, options?: { merge?: boolean }) => void;
     update: (ref: DocumentReference, data: Data) => void;
+    delete: (ref: DocumentReference) => void;
   }) => Promise<T>): Promise<T> {
     const writes: (() => Promise<void>)[] = [];
     const result = await fn({
       get: (target) => target.get(),
       set: (ref, data, options) => { writes.push(() => ref.set(data, options)); },
       update: (ref, data) => { writes.push(() => ref.update(data)); },
+      delete: (ref) => { writes.push(() => ref.delete()); },
     });
     for (const w of writes) await w();
     return result;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { addOption, createPlan, saveBooking, selectOption, setStatus, updatePlan, type AccommodationPlan } from '../../lib/accommodationModel';
 import {
-  addPlace, bedCount, bookOption, editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, isBooked, openingStop, orderPlaces, placeInput, platformOf, totalPrice, touched, unbook, withPictures, withSeen, withoutPlace,
+  addPlace, bedCount, bookOption, editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, isBooked, openingStop, orderPlaces, placeInput, platformOf, shownPlaces, stopToFill, totalPrice, tripStays, touched, unbook, withPictures, withSeen, withoutPlace,
   type BookingFields, type PlaceFields,
 } from '../../lib/stayPlan';
 import { previewImage } from '../../lib/linkPreview';
@@ -82,11 +82,11 @@ describe('adding and removing', () => {
   });
   test('found and booked elsewhere in one go', () => {
     const fields: PlaceFields = { name: 'Bei Anna', url: null, address: 'Rua 1', total: { amount: 300, currency: 'EUR' }, notes: null };
-    const plan = fileNewPlace(empty, 'x', fields, { booking_reference: 'R1', check_in_info: 'klingeln' }, NOW);
+    const plan = fileNewPlace(empty, 'x', fields, { booking_reference: 'R1', check_in_info: 'klingeln', check_out_info: 'bis 11 Uhr' }, NOW);
     assert.equal(plan.status, 'booked');
-    assert.deepEqual([plan.booking!.option_id, plan.booking!.price, plan.booking!.currency, plan.booking!.check_in_info], ['x', 300, 'EUR', 'klingeln']);
+    assert.deepEqual([plan.booking!.option_id, plan.booking!.price, plan.booking!.currency, plan.booking!.check_in_info, plan.booking!.check_out_info], ['x', 300, 'EUR', 'klingeln', 'bis 11 Uhr']);
     assert.equal(fileNewPlace(empty, 'x', fields, null, NOW).booking, null);
-    const airbnb = fileNewPlace(empty, 'x', { ...fields, url: loft.url }, { booking_reference: null, check_in_info: null }, NOW);
+    const airbnb = fileNewPlace(empty, 'x', { ...fields, url: loft.url }, { booking_reference: null, check_in_info: null, check_out_info: null }, NOW);
     assert.equal(exactAddress(airbnb.booking, place(airbnb, 'x')), 'Rua 1');
     assert.throws(() => fileNewPlace(empty, 'x', { ...fields, total: { amount: 'abc', currency: 'EUR' } }, null, NOW));
   });
@@ -181,6 +181,41 @@ describe('the stops of a trip', () => {
     assert.deepEqual(count('2027-03-01', { a: bookedA }), { booked: 1, of: 1 });
     assert.deepEqual(count('2027-03-01'), { booked: 0, of: 0 });
     assert.deepEqual(count('2027-01-01', { a: setStatus(bookedA, 'cancelled') }), { booked: 0, of: 3 });
+  });
+  test('a new place goes where a bed is missing, also where one is right now', () => {
+    const fill = (today: string, o = {}) => stopToFill(stops, plans(o), today)?.sync_id;
+    assert.equal(fill('2027-01-01'), 'a');
+    assert.equal(fill('2027-01-15'), 'a');
+    assert.equal(fill('2027-01-15', { a: bookedA }), 'b');
+    assert.equal(fill('2027-01-15', { a: bookedA, b: two }), 'b');
+    assert.equal(fill('2027-01-15', { a: bookedA, b: updatePlan(two, { needed: false }) }), 'c');
+    assert.equal(fill('2027-01-01', { a: bookedA, b: bookedA, c: bookedA }), 'a');
+    // Not the one that needs none, which "All" leaves out.
+    const none = updatePlan(empty, { needed: false });
+    assert.equal(fill('2027-01-01', { a: none, b: bookedA, c: bookedA }), 'b');
+    assert.equal(fill('2027-01-01', { a: none, b: none, c: none }), 'a');
+    assert.equal(fill('2027-03-01'), 'c');
+    assert.equal(stopToFill([], plans({}), '2027-01-01'), null);
+  });
+  test('all stops with what there is for each', () => {
+    const list = (today: string, o = {}) => tripStays(stops, plans(o), today).map((x) => `${x.stop.sync_id}:${x.kind}`).join(' ');
+    const none = updatePlan(empty, { needed: false });
+    assert.equal(list('2027-01-01'), 'a:open b:open c:open');
+    assert.equal(list('2027-01-01', { a: bookedA, b: two, c: empty }), 'a:booked b:saved c:open');
+    assert.equal(list('2027-01-01', { a: setStatus(bookedA, 'cancelled'), b: none, c: updatePlan(two, { needed: false }) }), 'a:saved c:saved');
+    // Over: what was there stays to be looked at, what was missing is no longer missing.
+    assert.equal(list('2027-03-01', { a: bookedA, b: two }), 'a:booked b:saved');
+    assert.equal(list('2027-03-01'), '');
+    assert.deepEqual(tripStays([{ ...stops[0], sync_id: null }], plans({}), '2027-01-01'), []);
+  });
+  test('booked, only the bed itself is shown', () => {
+    const ids = (p: AccommodationPlan) => shownPlaces(p).map((o) => o.id).join('');
+    assert.equal(ids(bookedA), 'a');
+    assert.equal(ids(two), 'ab');
+    assert.equal(ids(selectOption(two, 'b')), 'ba');
+    assert.equal(ids(setStatus(bookedA, 'cancelled')), 'ab');
+    assert.equal(ids(saveBooking(two, { address: 'x' })), '');
+    assert.equal(ids(addPlace(bookedA, { name: 'Neu' }, 'c')), 'a');
   });
 });
 

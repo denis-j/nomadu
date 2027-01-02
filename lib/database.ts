@@ -1,6 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import * as Crypto from 'expo-crypto';
-import { localIsNewer } from './syncTime';
+import { editStamp, localIsNewer, parseSyncStamp } from './syncTime';
 import { chainDates, countDays, toYmd } from './days';
 import { localChanged, timelineChanged } from './syncTrigger';
 import { getCountryName } from '../utils/geography';
@@ -8,7 +8,8 @@ import { getCountryName } from '../utils/geography';
 // ─── Stats Queries ───
 
 import type { Stats } from './stats';
-import { memberTravellerId } from './members';
+import { memberTravellerId, newRowId } from './members';
+import { mergeLegs, mergeTravellers, sameContent } from './tripMerge';
 
 let db: SQLite.SQLiteDatabase | null = null;
 let opening: Promise<SQLite.SQLiteDatabase> | null = null;
@@ -89,7 +90,9 @@ async function inTransaction<T>(work: (tx: SQLite.SQLiteDatabase) => Promise<T>)
 // 10: journey_documents.former_traveller.
 // 11: user_visas.file_name, file_mime.
 // 12: accommodation_options.latitude, longitude, image_url.
-const SCHEMA_VERSION = 12;
+// 13: accommodations.base.
+// 14: journey_documents.base.
+const SCHEMA_VERSION = 15;
 
 async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // Per connection, so on every open.
@@ -404,11 +407,13 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     // reached the owner yet, so the next look at the mirror does not undo it.
     ['journeys', 'shared_can_edit INTEGER NOT NULL DEFAULT 0'],
     ['journeys', 'shared_dirty INTEGER NOT NULL DEFAULT 0'],
-    // The friend's trip as the mirror last had it (title and stops, JSON):
-    // what an edit made here started from, so the owner's side takes only
-    // the change and not this phone's whole, possibly older, list.
+    // The trip as the cloud last had it (title, stops, travellers, stamp, as
+    // JSON): what an edit made here started from, so only the change goes
+    // out and not this phone's whole, possibly older, list. `shared_dirty`
+    // and `dirty` mark unsent edits on an own trip just the same.
     ['journeys', 'shared_base TEXT'],
     ['accommodations', 'dirty INTEGER NOT NULL DEFAULT 0'],
+    ['accommodations', 'base TEXT'],
     // A place to stay has a picture and a point on the map, as an activity has.
     ['accommodation_options', 'latitude REAL'],
     ['accommodation_options', 'longitude REAL'],
@@ -422,6 +427,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
     // Whose it was (account, else traveller id) once that person is off the
     // trip: without a traveller, but not for everyone.
     ['journey_documents', 'former_traveller TEXT'],
+    // Its record as the cloud last had it (title, kind, person, stamp, as
+    // JSON), like `shared_base` of a trip: an edit here keeps what somebody
+    // else changed about the document meanwhile.
+    ['journey_documents', 'base TEXT'],
     // The document of a visa, a file on this phone only (lib/visaFile.ts).
     ['user_visas', 'file_name TEXT'],
     ['user_visas', 'file_mime TEXT'],
@@ -437,6 +446,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // name a row that is gone.
   await database.execAsync(`UPDATE journey_documents SET former_traveller = CAST(traveller_id AS TEXT), traveller_id = NULL
     WHERE traveller_id IS NOT NULL AND traveller_id NOT IN (SELECT id FROM journey_travellers)`);
+  // A friend's document from an earlier sharing of an own trip: ours to share
+  // now. As theirs it was never sent again, nor could it be given to anyone.
+  await database.execAsync(`UPDATE journey_documents SET uploader_uid = NULL
+    WHERE cloud_path IS NULL AND uploader_uid IS NOT NULL AND journey_id IN (SELECT id FROM journeys WHERE shared_owner_uid IS NULL)`);
 
   // Migration: itineraries are chains (see `chainDates`). Trips planned before
   // that rule could hold gaps between stops; close them once.
@@ -472,6 +485,10 @@ async function migrate(database: SQLite.SQLiteDatabase): Promise<void> {
   // that nothing ever read, a row per fix for as long as the app was
   // installed. Trips are what the app keeps.
   await database.execAsync('DROP TABLE IF EXISTS visits');
+
+  // The next pull reads every trip and plan once more: it writes down the
+  // version in the cloud that later edits are compared with.
+  await database.execAsync(`DELETE FROM app_meta WHERE key IN ('pull_full:journeys', 'pull_full:accommodations')`);
 
   await database.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 }
@@ -1001,14 +1018,10 @@ export async function insertJourney(title: string): Promise<number> {
 }
 
 export async function updateJourneyTitle(id: number, title: string): Promise<void> {
-  const database = await getDatabase();
-  await database.runAsync(
-    `UPDATE journeys SET title = ?, updated_at = datetime('now'),
-       shared_dirty = CASE WHEN shared_owner_uid IS NULL THEN 0 ELSE 1 END
-     WHERE id = ? AND (shared_owner_uid IS NULL OR shared_can_edit = 1)`,
-    [title, id],
-  );
-  localChanged();
+  return inTransaction(async (database) => {
+    await database.runAsync('UPDATE journeys SET title = ? WHERE id = ?', [title, id]);
+    await touchJourney(database, id);
+  });
 }
 
 /**
@@ -1019,14 +1032,11 @@ export async function updateJourneyTitle(id: number, title: string): Promise<voi
 export async function deleteJourney(id: number): Promise<void> {
   const database = await getDatabase();
   await database.runAsync('DELETE FROM journey_documents WHERE journey_id = ?', [id]);
-  await database.runAsync(
-    `UPDATE journeys SET deleted = 1, updated_at = datetime('now') WHERE id = ?`,
-    [id],
-  );
-  const journey = await database.getFirstAsync<{ sync_id: string | null }>('SELECT sync_id FROM journeys WHERE id = ?', [id]);
+  const journey = await database.getFirstAsync<{ sync_id: string | null; updated_at: string }>('SELECT sync_id, updated_at FROM journeys WHERE id = ?', [id]);
+  await database.runAsync('UPDATE journeys SET deleted = 1, shared_dirty = 1, updated_at = ? WHERE id = ?', [editStamp(journey?.updated_at), id]);
   if (journey?.sync_id) {
     await database.runAsync(
-      `UPDATE accommodations SET deleted = 1, updated_at = ? WHERE journey_sync_id = ? AND deleted = 0`,
+      `UPDATE accommodations SET deleted = 1, dirty = 1, updated_at = MAX(updated_at, ?) WHERE journey_sync_id = ? AND deleted = 0 AND followed = 0`,
       [new Date().toISOString(), journey.sync_id],
     );
     await database.runAsync(
@@ -1051,7 +1061,10 @@ async function tombstoneAccommodationsForStops(database: SQLite.SQLiteDatabase, 
   if (ids.length === 0) return;
   const now = new Date().toISOString();
   for (const syncId of ids) {
-    await database.runAsync('UPDATE accommodations SET deleted = 1, updated_at = ? WHERE sync_id = ? AND deleted = 0', [now, syncId]);
+    await database.runAsync(
+      'UPDATE accommodations SET deleted = 1, dirty = CASE WHEN followed = 0 THEN 1 ELSE dirty END, updated_at = ? WHERE sync_id = ? AND deleted = 0',
+      [now, syncId],
+    );
   }
 }
 
@@ -1099,12 +1112,41 @@ export interface JourneyForSync {
   shared_owner_uid: string | null;
   shared_can_edit: boolean;
   shared_dirty: boolean;
-  shared_base: { title: string; legs: JourneySyncLeg[] } | null;
+  shared_base: JourneyBase | null;
+}
+
+/** The version an edit started from. Without `travellers` and `updated_at` on a friend's trip. */
+export interface JourneyBase {
+  title: string;
+  legs: JourneySyncLeg[];
+  travellers?: JourneySyncTraveller[];
+  updated_at?: string;
+}
+
+/** A journey as it comes from the cloud. */
+export type CloudJourney = Pick<JourneyForSync, 'sync_id' | 'title' | 'updated_at' | 'deleted' | 'legs' | 'travellers'>;
+
+const versionOf = (j: CloudJourney): string => JSON.stringify({ title: j.title, legs: j.legs, travellers: j.travellers, updated_at: j.updated_at });
+
+/**
+ * Does the cloud still hold the version an edit started from? The server puts
+ * friends who join or leave on the trip without a new stamp, so the people
+ * are compared as well.
+ */
+export function isSameVersion(base: JourneyBase, cloud: CloudJourney): boolean {
+  return base.updated_at === cloud.updated_at && sameContent(base.travellers, cloud.travellers);
+}
+
+export async function getJourneyForSync(syncId: string): Promise<JourneyForSync | null> {
+  return (await readJourneysForSync(await getDatabase(), 'WHERE sync_id = ?', [syncId]))[0] ?? null;
 }
 
 export async function getAllJourneysForSync(): Promise<JourneyForSync[]> {
-  const database = await getDatabase();
-  const journeys = await database.getAllAsync<Journey>('SELECT * FROM journeys ORDER BY id ASC');
+  return readJourneysForSync(await getDatabase());
+}
+
+async function readJourneysForSync(database: SQLite.SQLiteDatabase, where = '', params: string[] = []): Promise<JourneyForSync[]> {
+  const journeys = await database.getAllAsync<Journey>(`SELECT * FROM journeys ${where} ORDER BY id ASC`, params);
   const legs = await database.getAllAsync<JourneyLeg>('SELECT * FROM journey_legs ORDER BY journey_id, sort_order, id');
   const travellers = await database.getAllAsync<JourneyTraveller>('SELECT * FROM journey_travellers ORDER BY journey_id, sort_order, id');
   return journeys.map((j) => ({
@@ -1150,12 +1192,13 @@ function parseSharedBase(value: string | null | undefined): JourneyForSync['shar
 }
 
 /**
- * Bring one cloud journey into the local database. The newer side wins as a
- * whole; on a pull, stops and travellers are matched by sync id and updated
- * in place, extra local ones go, missing ones are inserted.
+ * Bring one cloud journey into the local database: stops and travellers are
+ * matched by sync id and updated in place, extra local ones go, missing ones
+ * are inserted. An own trip edited here in the meantime is merged with it
+ * (lib/tripMerge.ts) and stays unsent, so the next push sends both.
  */
 export async function upsertJourneyFromCloud(
-  remote: Omit<JourneyForSync, 'id' | 'share_code' | 'shared_owner_uid' | 'shared_can_edit' | 'shared_dirty' | 'shared_base'>,
+  remote: CloudJourney,
   /** Given for a friend's trip pulled from `shared_journeys`; absent for this account's own. */
   sharedOwner: SharedOwner | null = null,
 ): Promise<void> {
@@ -1173,22 +1216,47 @@ export async function upsertJourneyFromCloud(
  */
 export interface SharedOwner {
   uid: string;
-  name: string;
+  /** Null for an account without a name. */
+  name: string | null;
   canEdit?: boolean;
   force?: boolean;
 }
 
 async function applyJourneyFromCloud(
   database: SQLite.SQLiteDatabase,
-  remote: Omit<JourneyForSync, 'id' | 'share_code' | 'shared_owner_uid' | 'shared_can_edit' | 'shared_dirty' | 'shared_base'>,
+  remote: CloudJourney,
   sharedOwner: SharedOwner | null,
 ): Promise<void> {
   remote = { ...remote, legs: remote.legs.map((l) => ({ ...l, country: countryNameFor(l.country_code, l.country) })) };
   const existing = await database.getFirstAsync<Journey>('SELECT * FROM journeys WHERE sync_id = ?', [remote.sync_id]);
 
-  // Last write wins between this phone and the cloud; a friend's trip has
-  // no local edits to defend, their mirror is simply the truth.
-  if (existing && !sharedOwner && localIsNewer(existing.updated_at, remote.updated_at)) return;
+  // What a next edit starts from: the cloud's version, not the merged one.
+  const base = sharedOwner ? JSON.stringify({ title: remote.title, legs: remote.legs }) : versionOf(remote);
+  let unsent = false;
+  if (existing && !sharedOwner) {
+    const was = parseSharedBase(existing.shared_base);
+    if (existing.shared_dirty === 1 && was?.updated_at) {
+      // Edited here since `was`. A trip deleted here stays deleted, and a
+      // version no newer than `was` is an old answer, or the very same.
+      if (existing.deleted === 1 || isSameVersion(was, remote) || remote.updated_at < was.updated_at) return;
+      if (!remote.deleted) {
+        const mine = (await readJourneysForSync(database, 'WHERE id = ?', [String(existing.id)]))[0];
+        remote = {
+          ...remote,
+          title: mine.title === was.title ? remote.title : mine.title,
+          legs: mergeLegs(was.legs, mine.legs, remote.legs),
+          travellers: mergeTravellers(was.travellers ?? [], mine.travellers, remote.travellers),
+          updated_at: [mine.updated_at, remote.updated_at].map(editStamp).sort()[1],
+        };
+        unsent = true;
+      }
+    } else if (existing.updated_at && parseSyncStamp(existing.updated_at) > parseSyncStamp(remote.updated_at)) {
+      // An old answer, or an edit from before the app kept `was`: last write wins.
+      return;
+    } else if (existing.shared_dirty === 0 && was && isSameVersion(was, remote)) {
+      return;
+    }
+  }
   // A friend's trip we plan along: our own edit waits for the push, which
   // sends it to the owner. Only the right itself is taken over meanwhile.
   if (existing && sharedOwner && existing.shared_dirty === 1 && sharedOwner.canEdit && !sharedOwner.force) {
@@ -1196,16 +1264,15 @@ async function applyJourneyFromCloud(
     return;
   }
 
-  const base = sharedOwner ? JSON.stringify({ title: remote.title, legs: remote.legs }) : null;
   let journeyId: number;
   if (existing) {
     await database.runAsync(
       `UPDATE journeys SET title = ?, updated_at = ?, deleted = ?, shared_owner_uid = ?, shared_owner_name = ?,
-         shared_can_edit = ?, shared_dirty = 0, shared_base = ? WHERE id = ?`,
+         shared_can_edit = ?, shared_dirty = ?, shared_base = ? WHERE id = ?`,
       [
         remote.title, remote.updated_at, remote.deleted ? 1 : 0,
-        sharedOwner?.uid ?? existing.shared_owner_uid, sharedOwner?.name ?? existing.shared_owner_name,
-        sharedOwner ? (sharedOwner.canEdit ? 1 : 0) : existing.shared_can_edit, base ?? existing.shared_base, existing.id,
+        sharedOwner?.uid ?? existing.shared_owner_uid, sharedOwner ? sharedOwner.name : existing.shared_owner_name,
+        sharedOwner ? (sharedOwner.canEdit ? 1 : 0) : existing.shared_can_edit, unsent ? 1 : 0, base, existing.id,
       ],
     );
     journeyId = existing.id;
@@ -1274,9 +1341,11 @@ async function applyJourneyFromCloud(
 /** Remember the invite code of a trip this phone owns; null once sharing stopped. */
 export async function setJourneyShareCode(journeyId: number, code: string | null): Promise<void> {
   const database = await getDatabase();
-  // Newly shared or no longer shared: nothing of it is in the cloud.
+  // Newly shared or no longer shared: nothing of it is in the cloud, and what
+  // is here is the owner's. Still marked as a friend's, it read "for everyone"
+  // after sharing again and was never sent.
   await database.runAsync(
-    `UPDATE journey_documents SET cloud_path = NULL
+    `UPDATE journey_documents SET cloud_path = NULL, base = NULL, uploader_uid = NULL
      WHERE journey_id = ? AND (? IS NULL OR EXISTS (SELECT 1 FROM journeys j WHERE j.id = journey_id AND j.share_code IS NULL))`,
     [journeyId, code],
   );
@@ -1299,11 +1368,12 @@ export async function updateJourneyShareCodeBySyncId(syncId: string, code: strin
 /**
  * Sharing stopped. The documents' files and records went with it, so they no
  * longer count as being in the cloud: shared again, the pull would otherwise
- * miss them there and drop the only copy.
+ * miss them there and drop the only copy. Those a friend had added are the
+ * owner's now, as in setJourneyShareCode.
  */
 export async function clearJourneyShareCodeBySyncId(syncId: string): Promise<void> {
   const database = await getDatabase();
-  await database.runAsync('UPDATE journey_documents SET cloud_path = NULL WHERE journey_id IN (SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NULL)', [syncId]);
+  await database.runAsync('UPDATE journey_documents SET cloud_path = NULL, base = NULL, uploader_uid = NULL WHERE journey_id IN (SELECT id FROM journeys WHERE sync_id = ? AND shared_owner_uid IS NULL)', [syncId]);
   await database.runAsync('UPDATE journeys SET share_code = NULL WHERE sync_id = ?', [syncId]);
 }
 
@@ -1326,10 +1396,57 @@ export async function getJourneyBySyncId(syncId: string): Promise<Journey | null
   return database.getFirstAsync<Journey>('SELECT * FROM journeys WHERE sync_id = ? AND deleted = 0', [syncId]);
 }
 
-/** The edit reached the owner. Only if nothing changed here meanwhile. */
-export async function clearSharedDirty(syncId: string, updatedAt: string): Promise<void> {
+/**
+ * An own trip is in the cloud as `sent`. It is the base of the next edit,
+ * unless a pull brought a newer one meanwhile, and nothing is unsent any
+ * more, unless something changed here since it was read.
+ */
+export async function journeySent(read: JourneyForSync, sent: CloudJourney): Promise<void> {
+  await inTransaction(async (database) => {
+    await database.runAsync(
+      `UPDATE journeys SET shared_base = ? WHERE sync_id = ? AND shared_owner_uid IS NULL
+         AND CASE WHEN shared_base IS NULL THEN NULL ELSE json_extract(shared_base, '$.updated_at') END IS ?`,
+      [versionOf(sent), read.sync_id, read.shared_base?.updated_at ?? null],
+    );
+    await database.runAsync(
+      'UPDATE journeys SET shared_dirty = 0, updated_at = ? WHERE sync_id = ? AND shared_owner_uid IS NULL AND updated_at IS ?',
+      [sent.updated_at, read.sync_id, read.updated_at],
+    );
+  });
+}
+
+/**
+ * The edit of a friend's trip is off the list, unless something changed here
+ * meanwhile. `taken`: the owner has this version now, so such a newer edit
+ * stands on it. Left on the old one, what it took back came back.
+ */
+export async function sharedJourneySent(read: JourneyForSync, taken: boolean): Promise<void> {
+  await inTransaction(async (database) => {
+    await database.runAsync('UPDATE journeys SET shared_dirty = 0 WHERE sync_id = ? AND updated_at = ?', [read.sync_id, read.updated_at]);
+    if (taken) {
+      await database.runAsync(
+        'UPDATE journeys SET shared_base = ? WHERE sync_id = ? AND shared_owner_uid IS NOT NULL AND shared_dirty = 1',
+        [JSON.stringify({ title: read.title, legs: read.legs } satisfies JourneyBase), read.sync_id],
+      );
+    }
+  });
+}
+
+/**
+ * May this phone change the trip right now? Refused for a friend's trip that
+ * we may only look at (any more) and for one that is gone: a page opened
+ * before that would otherwise save something that is thrown away unseen.
+ * Answers whether the trip is a friend's.
+ */
+export async function requireEditable(journeySyncId: string): Promise<{ followed: boolean }> {
   const database = await getDatabase();
-  await database.runAsync('UPDATE journeys SET shared_dirty = 0 WHERE sync_id = ? AND updated_at = ?', [syncId, updatedAt]);
+  const row = await database.getFirstAsync<{ shared_owner_uid: string | null; shared_can_edit: number }>(
+    'SELECT shared_owner_uid, shared_can_edit FROM journeys WHERE sync_id = ? AND deleted = 0',
+    [journeySyncId],
+  );
+  if (!row) throw new Error('This trip is gone.');
+  if (row.shared_owner_uid && row.shared_can_edit !== 1) throw new Error(VIEW_ONLY);
+  return { followed: !!row.shared_owner_uid };
 }
 
 /** Sync ids of the trips followed here, so a pull can notice one that is gone. */
@@ -1364,10 +1481,9 @@ export async function forgetFollowedJourney(syncId: string): Promise<string[]> {
  * account, named as they named themselves; a friend who was already listed
  * by hand under that exact name takes over that row. The server does the
  * same on the owner's trip in the cloud (functions/src/share.ts), under the
- * same traveller id (lib/members.ts). Returns whether anything changed, so
- * the caller can push the new list to the mirror.
+ * same traveller id (lib/members.ts). Returns whether anything changed.
  */
-export async function syncJourneyMembers(syncId: string, members: { uid: string; name: string; avatar?: string | null }[], ownerUid: string): Promise<boolean> {
+export async function syncJourneyMembers(syncId: string, members: { uid: string; name: string; avatar?: string | null; row?: string | null }[], ownerUid: string): Promise<boolean> {
   const database = await getDatabase();
   const journey = await database.getFirstAsync<{ id: number }>('SELECT id FROM journeys WHERE sync_id = ? AND deleted = 0', [syncId]);
   if (!journey) return false;
@@ -1401,15 +1517,15 @@ export async function syncJourneyMembers(syncId: string, members: { uid: string;
       await database.runAsync(
         `INSERT OR IGNORE INTO journey_travellers (journey_id, name, sort_order, sync_id, uid, avatar)
          VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM journey_travellers WHERE journey_id = ?), ?, ?, ?)`,
-        [journey.id, m.name, journey.id, memberTravellerId(syncId, m.uid), m.uid, avatar],
+        [journey.id, m.name, journey.id, newRowId(travellers, syncId, m), m.uid, avatar],
       );
     }
     changed = true;
   }
-  if (changed) {
-    await returnDocuments(database, journey.id);
-    await touchJourney(database, journey.id);
-  }
+  // Not marked as an edit: the server has the same people on the trip in the
+  // cloud already. Marked before the first pull, this phone's old list of
+  // stops went out with them and took away what a friend had added meanwhile.
+  if (changed) await returnDocuments(database, journey.id);
   return changed;
 }
 
@@ -1469,10 +1585,10 @@ export async function updateJourneyLeg(
       'SELECT journey_id FROM journey_legs WHERE id = ?',
       [id],
     );
-    if (leg) {
-      await rechainJourneyLegs(database, leg.journey_id);
-      await touchJourney(database, leg.journey_id);
-    }
+    // Somebody else took it off the trip while it was open here.
+    if (!leg) throw new Error('That stop is gone.');
+    await rechainJourneyLegs(database, leg.journey_id);
+    await touchJourney(database, leg.journey_id);
   });
 }
 
@@ -1689,6 +1805,8 @@ export interface JourneyDocument {
   updated_at: string | null;
   /** Set while the person it belongs to is off the trip: without a traveller then, but not for everyone. */
   former_traveller: string | null;
+  /** The record this row last agreed with, as JSON (lib/documentSync.ts); null while it is not in the cloud. */
+  base: string | null;
 }
 
 export async function getJourneyTravellers(journeyId: number): Promise<JourneyTraveller[]> {
@@ -1712,30 +1830,26 @@ export async function addJourneyTraveller(journeyId: number, name: string): Prom
 }
 
 /**
- * Bump a journey's clock: the sync compares whole journeys, stops and
- * travellers included. On a friend's trip only when they let us plan it;
- * there the edit is marked instead of trusted to the clock, which could
- * make the pull skip the owner's next change for good. In one transaction
- * with the edit where a pull could take it back: between the two, the cloud's
- * version still counts as newer.
+ * Mark a journey as edited and not sent yet, stops and travellers included:
+ * the push sends it (lib/sync.ts), a pull meanwhile merges with it. A
+ * friend's trip only when they let us plan it, otherwise the edit is refused.
+ * In one transaction with the edit, which is then taken back with it, and
+ * because a pull between the two would still replace it.
  */
 async function touchJourney(database: SQLite.SQLiteDatabase, journeyId: number): Promise<void> {
-  // A friend's trip only when they let us plan it, and then marked as not
-  // sent yet: the push hands it to the owner (lib/sync.ts, pushSharedEdits).
-  await database.runAsync(
-    `UPDATE journeys SET updated_at = datetime('now'),
-       shared_dirty = CASE WHEN shared_owner_uid IS NULL THEN 0 ELSE 1 END
-     WHERE id = ? AND (shared_owner_uid IS NULL OR shared_can_edit = 1)`,
+  const row = await database.getFirstAsync<{ updated_at: string; shared_owner_uid: string | null; shared_can_edit: number }>(
+    'SELECT updated_at, shared_owner_uid, shared_can_edit FROM journeys WHERE id = ?',
     [journeyId],
   );
+  if (!row) return;
+  if (row.shared_owner_uid && row.shared_can_edit !== 1) throw new Error(VIEW_ONLY);
+  await database.runAsync('UPDATE journeys SET updated_at = ?, shared_dirty = 1 WHERE id = ?', [editStamp(row.updated_at), journeyId]);
   localChanged();
 }
 
-/**
- * The user is always a traveller on their own trip. Created lazily the first
- * time a journey's wallet is used, so journeys that never touch documents
- * carry no rows.
- */
+/** Shown in the app's language by lib/i18n/errorText.ts. */
+const VIEW_ONLY = 'You can only view this trip.';
+
 /**
  * Put this account's chosen face on its own traveller rows (on trips it owns;
  * on a friend's trip the friend's phone writes the row). Touches the journeys
@@ -1754,27 +1868,37 @@ export async function applyMyAvatar(uid: string, avatar: string | null): Promise
   for (const journeyId of new Set(rows.map((r) => r.journey_id))) await touchJourney(database, journeyId);
 }
 
+/**
+ * The user is always a traveller on their own trip. Created the first time
+ * the people matter (documents, expenses, an invitation), so journeys planned
+ * alone carry no rows. A friend may have joined before that: "You" goes in
+ * front of them all the same.
+ */
 export async function ensureSelfTraveller(journeyId: number, uid: string | null = null): Promise<JourneyTraveller[]> {
   const database = await getDatabase();
-  const existing = await getJourneyTravellers(journeyId);
-  const journey = await database.getFirstAsync<{ shared_owner_uid: string | null }>('SELECT shared_owner_uid FROM journeys WHERE id = ?', [journeyId]);
+  const journey = await database.getFirstAsync<{ sync_id: string | null; shared_owner_uid: string | null }>('SELECT sync_id, shared_owner_uid FROM journeys WHERE id = ?', [journeyId]);
   // A friend's trip has the friend's travellers; nothing is added here.
-  if (journey?.shared_owner_uid) return existing;
-  if (existing.length > 0) {
-    // "You" carries the account from now on, so a friend following the trip
-    // sees the owner's name where the owner sees "You".
-    if (uid && existing[0].name === 'You' && !existing[0].uid) {
-      await database.runAsync('UPDATE journey_travellers SET uid = ? WHERE id = ?', [uid, existing[0].id]);
-      await touchJourney(database, journeyId);
-      return getJourneyTravellers(journeyId);
+  if (!journey || journey.shared_owner_uid) return getJourneyTravellers(journeyId);
+  await inTransaction(async (tx) => {
+    const travellers = await tx.getAllAsync<JourneyTraveller>('SELECT * FROM journey_travellers WHERE journey_id = ? ORDER BY sort_order, id', [journeyId]);
+    if (uid && travellers.some((t) => t.uid === uid)) return;
+    // "You", or the name they gave it: the first row, before everyone typed in or joined.
+    const mine = travellers.find((t) => !t.uid && t.sort_order === 0);
+    if (mine) {
+      // It carries the account from now on, so a friend following the trip
+      // sees the owner's name where the owner sees "You".
+      if (!uid) return;
+      await tx.runAsync('UPDATE journey_travellers SET uid = ?, renamed = ? WHERE id = ?', [uid, mine.name === 'You' ? 0 : 1, mine.id]);
+    } else {
+      if (!uid && travellers.length > 0) return;
+      await tx.runAsync(
+        'INSERT OR IGNORE INTO journey_travellers (journey_id, name, sort_order, sync_id, uid) VALUES (?, ?, 0, ?, ?)',
+        // The same id on every phone of this account, so that two of them do not make two of it.
+        [journeyId, 'You', uid && journey.sync_id ? memberTravellerId(journey.sync_id, uid) : Crypto.randomUUID(), uid],
+      );
     }
-    return existing;
-  }
-  await database.runAsync(
-    'INSERT INTO journey_travellers (journey_id, name, sort_order, sync_id, uid) VALUES (?, ?, 0, ?, ?)',
-    [journeyId, 'You', Crypto.randomUUID(), uid],
-  );
-  await touchJourney(database, journeyId);
+    await touchJourney(tx, journeyId);
+  });
   return getJourneyTravellers(journeyId);
 }
 
@@ -1862,6 +1986,35 @@ export async function addJourneyDocument(input: {
   return result.lastInsertRowId;
 }
 
+/**
+ * Another name, kind or person for a document; its file stays. Left out,
+ * `traveller_id` keeps whose it is, also of one whose person is off the trip.
+ * The stamp is newer than the one it replaces whatever the clocks say (a
+ * friend's phone may have set that), so the push sends the change and a pull
+ * does not take it back (lib/documentSync.ts).
+ */
+/** Only what was changed: a name somebody else corrected meanwhile stays. */
+export async function updateJourneyDocument(id: number, changes: { title?: string; kind?: string; traveller_id?: number | null }): Promise<void> {
+  await inTransaction(async (database) => {
+    const row = await database.getFirstAsync<JourneyDocument>('SELECT * FROM journey_documents WHERE id = ?', [id]);
+    if (!row) throw new Error('document is gone');
+    const before = row.updated_at ? parseSyncStamp(row.updated_at).getTime() : 0;
+    const assigned = changes.traveller_id !== undefined;
+    await database.runAsync(
+      'UPDATE journey_documents SET title = ?, kind = ?, traveller_id = ?, former_traveller = ?, updated_at = ? WHERE id = ?',
+      [
+        changes.title?.trim() ?? row.title,
+        changes.kind ?? row.kind,
+        assigned ? changes.traveller_id! : row.traveller_id,
+        assigned ? null : row.former_traveller,
+        new Date(Math.max(Date.now(), before + 1)).toISOString(),
+        id,
+      ],
+    );
+  });
+  localChanged();
+}
+
 /** A visa among the documents of a trip, with the trip it is on. */
 export interface TripVisaDocument extends JourneyDocument {
   journey_title: string;
@@ -1907,9 +2060,16 @@ export async function getJourneyDocumentBySyncId(syncId: string): Promise<Journe
   return database.getFirstAsync<JourneyDocument>('SELECT * FROM journey_documents WHERE sync_id = ?', [syncId]);
 }
 
+/** Where its file lies in the cloud; null once it is not there any more, and its record with it. */
 export async function setJourneyDocumentCloudPath(id: number, cloudPath: string | null): Promise<void> {
   const database = await getDatabase();
-  await database.runAsync('UPDATE journey_documents SET cloud_path = ? WHERE id = ?', [cloudPath, id]);
+  await database.runAsync('UPDATE journey_documents SET cloud_path = ?, base = CASE WHEN ? IS NULL THEN NULL ELSE base END WHERE id = ?', [cloudPath, cloudPath, id]);
+}
+
+/** Its record is written: where the file lies, and what the record says. */
+export async function setJourneyDocumentSent(id: number, cloudPath: string, base: string): Promise<void> {
+  const database = await getDatabase();
+  await database.runAsync('UPDATE journey_documents SET cloud_path = ?, base = ? WHERE id = ?', [cloudPath, base, id]);
 }
 
 /** Without a traveller here, but its record names an account: theirs, not everyone's. */
@@ -1918,38 +2078,28 @@ export async function setJourneyDocumentFormerTraveller(id: number, uid: string)
   await database.runAsync('UPDATE journey_documents SET former_traveller = ? WHERE id = ? AND traveller_id IS NULL', [uid, id]);
 }
 
-/**
- * A document that arrived from a shared trip's cloud record: inserted with
- * its downloaded file, or its title, kind and owner brought up to date.
- * `traveller_id` is resolved by the caller from the traveller's account.
- */
-export async function upsertJourneyDocumentFromCloud(input: {
-  sync_id: string;
-  journey_id: number;
-  traveller_id: number | null;
-  kind: string;
-  title: string;
-  file_name: string;
-  mime: string | null;
-  cloud_path: string;
-  uploader_uid: string | null;
-  updated_at: string;
-}): Promise<void> {
+/** What a shared trip's record says about a document; the traveller is resolved by the caller from their account. */
+export type CloudDocument = Pick<JourneyDocument, 'traveller_id' | 'former_traveller' | 'kind' | 'title' | 'cloud_path' | 'uploader_uid' | 'updated_at' | 'base'>;
+
+/** A document that arrived from a shared trip's cloud record, with its downloaded file. */
+export async function insertJourneyDocumentFromCloud(d: CloudDocument & { sync_id: string; journey_id: number; file_name: string; mime: string | null }): Promise<void> {
   const database = await getDatabase();
-  const existing = await getJourneyDocumentBySyncId(input.sync_id);
-  if (existing) {
-    if (existing.updated_at && localIsNewer(existing.updated_at, input.updated_at)) return;
-    await database.runAsync(
-      'UPDATE journey_documents SET traveller_id = ?, former_traveller = NULL, kind = ?, title = ?, cloud_path = ?, uploader_uid = ?, updated_at = ? WHERE id = ?',
-      [input.traveller_id, input.kind, input.title, input.cloud_path, input.uploader_uid, input.updated_at, existing.id],
-    );
-    return;
-  }
   await database.runAsync(
-    `INSERT OR IGNORE INTO journey_documents (journey_id, traveller_id, kind, title, file_name, mime, sync_id, cloud_path, uploader_uid, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [input.journey_id, input.traveller_id, input.kind, input.title, input.file_name, input.mime, input.sync_id, input.cloud_path, input.uploader_uid, input.updated_at],
+    `INSERT OR IGNORE INTO journey_documents (journey_id, traveller_id, former_traveller, kind, title, file_name, mime, sync_id, cloud_path, uploader_uid, updated_at, base)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [d.journey_id, d.traveller_id, d.former_traveller, d.kind, d.title, d.file_name, d.mime, d.sync_id, d.cloud_path, d.uploader_uid, d.updated_at, d.base],
   );
+}
+
+/** One that is here already, brought up to date. False when it was edited since `seen` was read: then nothing is written. */
+export async function updateJourneyDocumentFromCloud(seen: Pick<JourneyDocument, 'id' | 'updated_at'>, d: CloudDocument): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.runAsync(
+    `UPDATE journey_documents SET traveller_id = ?, former_traveller = ?, kind = ?, title = ?, cloud_path = ?, uploader_uid = ?, updated_at = ?, base = ?
+     WHERE id = ? AND updated_at IS ?`,
+    [d.traveller_id, d.former_traveller, d.kind, d.title, d.cloud_path, d.uploader_uid, d.updated_at, d.base, seen.id, seen.updated_at],
+  );
+  return result.changes > 0;
 }
 
 // ─── Documents set aside for an account (lib/documentStash.ts) ────────────────
