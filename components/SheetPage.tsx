@@ -1,10 +1,8 @@
 import { type ReactNode } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Stack } from 'expo-router';
-import { useHeaderHeight } from '@react-navigation/elements';
 import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
-import Animated, { useAnimatedRef, useAnimatedStyle, useScrollOffset } from 'react-native-reanimated';
 import { Colors } from '../constants/colors';
 import { Typography, FontSize } from '../constants/typography';
 import { useTranslation } from '../contexts/LanguageContext';
@@ -41,29 +39,16 @@ export function SheetPage({ kind, hero, tall, plate, title, titleLines, sub, bad
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const scroll = useAnimatedRef<Animated.ScrollView>();
-  const offset = useScrollOffset(scroll);
-  // At rest the page is scrolled up by the bar it lies under.
-  const bar = useHeaderHeight();
-  const height = tall ? 280 : 210;
-  // Pulled past the top, the picture grows with the pull and stays where it
-  // is, instead of leaving the top of the sheet empty.
-  const grown = useAnimatedStyle(() => {
-    const pull = Math.max(0, -offset.value - bar);
-    return { top: -pull, height: height + pull };
-  });
 
   return (
     <>
       <Stack.Screen options={{ title: kind, headerRight: onEdit ? () => <HeaderAction edit onPress={onEdit} label={t('common.edit')} /> : undefined }} />
-      <Animated.ScrollView ref={scroll} contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[visaFormStyles.content, styles.content]}>
+      <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[visaFormStyles.content, styles.content]}>
         {hero ? (
-          <View style={{ height }}>
-            <Animated.View style={[styles.picture, grown]}>
-              {hero}
-              {/* Top, not bottom: Apple's logo on the map must stay visible. */}
-              {plate ? <Plate {...glassProps} style={[styles.plate, !hasGlass && styles.plateFallback]}>{plate}</Plate> : null}
-            </Animated.View>
+          <View style={[styles.picture, tall && styles.pictureTall]}>
+            {hero}
+            {/* Top, not bottom: Apple's logo on the map must stay visible. */}
+            {plate ? <Plate {...glassProps} style={[styles.plate, !hasGlass && styles.plateFallback]}>{plate}</Plate> : null}
           </View>
         ) : null}
 
@@ -81,7 +66,7 @@ export function SheetPage({ kind, hero, tall, plate, title, titleLines, sub, bad
             <Text style={styles.deleteText}>{deleteLabel ?? t('common.delete')}</Text>
           </TouchableOpacity>
         ) : null}
-      </Animated.ScrollView>
+      </ScrollView>
     </>
   );
 }
@@ -106,14 +91,13 @@ export function SheetMap({ latitude, longitude }: { latitude: number; longitude:
 const styles = StyleSheet.create({
   content: { paddingBottom: 60 },
   picture: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
+    height: 210,
     borderRadius: 20,
     borderCurve: 'continuous',
     overflow: 'hidden',
     backgroundColor: Colors.surfaceSecondary,
   },
+  pictureTall: { height: 280 },
   plate: {
     position: 'absolute',
     top: 12,
