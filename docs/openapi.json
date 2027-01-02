@@ -892,6 +892,31 @@
             "maxLength": 200,
             "description": "Address or area"
           },
+          "latitude": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -90,
+            "maximum": 90,
+            "description": "With longitude: the place gets its price on the map"
+          },
+          "longitude": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -180,
+            "maximum": 180
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "A picture of the place: its card in the app. Without one the card shows a map."
+          },
           "check_in": {
             "type": "string",
             "format": "date",
@@ -1051,6 +1076,31 @@
             ],
             "maxLength": 200,
             "description": "Address or area"
+          },
+          "latitude": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -90,
+            "maximum": 90,
+            "description": "With longitude: the place gets its price on the map"
+          },
+          "longitude": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": -180,
+            "maximum": 180
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "A picture of the place: its card in the app. Without one the card shows a map."
           },
           "check_in": {
             "type": "string",
@@ -2108,6 +2158,9 @@
               "platform": "Airbnb",
               "url": "https://www.airbnb.com/rooms/1",
               "address": "Tay Ho, Hanoi",
+              "latitude": 21.0667,
+              "longitude": 105.8231,
+              "image_url": null,
               "check_in": "2026-11-01",
               "check_out": "2026-11-05",
               "total_price": 152,
@@ -3448,6 +3501,31 @@
                     ],
                     "maxLength": 200,
                     "description": "Address or area"
+                  },
+                  "latitude": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": -90,
+                    "maximum": 90,
+                    "description": "With longitude: the place gets its price on the map"
+                  },
+                  "longitude": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "minimum": -180,
+                    "maximum": 180
+                  },
+                  "image_url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uri",
+                    "description": "A picture of the place: its card in the app. Without one the card shows a map."
                   },
                   "check_in": {
                     "type": "string",
