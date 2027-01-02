@@ -62,7 +62,7 @@ export default function ActivitySheet() {
     }
   };
 
-  if (a === undefined || journey === undefined) return <Stack.Screen options={{ title: '' }} />;
+  if (a === undefined || journey === undefined) return <Stack.Screen options={{ title: t('activities.activity') }} />;
   if (a === null || journey === null) return <MissingRoute title={t('activities.activity')} message={t('activities.notHere')} />;
 
   const mark = SOURCE_MARK[a.source];
@@ -101,6 +101,7 @@ export default function ActivitySheet() {
   return (
     <>
       <SheetPage
+        kind={t('activities.activity')}
         // As on a stop: the post's picture, or the place on the map.
         hero={picture ? (
           <Image source={{ uri: a.image_url! }} style={StyleSheet.absoluteFill} resizeMode="cover" onError={() => setFailed(true)} />

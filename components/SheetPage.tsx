@@ -1,9 +1,10 @@
 import { type ReactNode } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import { Stack } from 'expo-router';
 import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
 import { Colors } from '../constants/colors';
+import { Flag } from './Flag';
 import { Typography, FontSize } from '../constants/typography';
 import { useTranslation } from '../contexts/LanguageContext';
 import { HeaderAction } from './HeaderAction';
@@ -11,25 +12,26 @@ import { visaFormStyles } from './visaForm';
 
 const hasGlass = isLiquidGlassAvailable();
 const Plate = hasGlass ? GlassView : View;
-/** A button of the bar with the air around it. */
-const BAR_BUTTON = 76;
-/** More letters than this and the bar cuts the name (a listing, a post): then it stands in full on the page. */
-const BAR_FITS = 26;
 const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
 /**
- * A sheet that shows one thing (a stop, a stay, a place, an expense). Its name
- * is the title in the bar, with a grey line under it, and the pencil is at the
- * top right, where the form it opens has its checkmark. Then the picture and
- * whatever the sheet has to say about it, on the same margins as a form;
+ * A sheet that shows one thing (a stop, a stay, a place, an expense). In the
+ * bar is the system's own title and at the top right the pencil, where the form
+ * it opens has its checkmark. The title is one short line: the name of a city
+ * fits, the name of a listing or what somebody typed does not, so there the bar
+ * says what it is and the name stands on the page. Then the picture and whatever the sheet has to say about it, on the same margins as a form;
  * deleting is the last line, out of the way.
  */
-export function SheetPage({ hero, tall, plate, title, sub, badge, onEdit, onDelete, deleteLabel, children }: {
+export function SheetPage({ kind, hero, tall, flag, plate, title, sub, badge, onEdit, onDelete, deleteLabel, children }: {
+  /** "Expense", for the bar when the name can be long; the name then stands on the page. */
+  kind?: string;
   /** What fills the picture: a map or a photo. */
   hero?: ReactNode;
   /** A photo gets more room than a map. */
   tall?: boolean;
-  /** On the corner of the picture: the flag, or the kind. */
+  /** The country of a place: its flag and `sub`, the name, lie on the corner of the picture. */
+  flag?: string | null;
+  /** Something else on that corner: the icon of a kind. */
   plate?: ReactNode;
   title: string;
   /** Where it is, who paid: one line. */
@@ -41,20 +43,31 @@ export function SheetPage({ hero, tall, plate, title, sub, badge, onEdit, onDele
   children: ReactNode;
 }) {
   const { t } = useTranslation();
+  const onPicture = !!hero && !!flag;
 
   return (
     <>
-      <Stack.Screen options={{ title, headerTitle: () => <SheetTitle title={title} sub={sub} />, headerRight: onEdit ? () => <HeaderAction edit onPress={onEdit} label={t('common.edit')} /> : undefined }} />
+      <Stack.Screen options={{ title: kind ?? title, headerRight: onEdit ? () => <HeaderAction edit onPress={onEdit} label={t('common.edit')} /> : undefined }} />
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={[visaFormStyles.content, styles.content]}>
         {hero ? (
           <View style={[styles.picture, tall && styles.pictureTall]}>
             {hero}
             {/* Top, not bottom: Apple's logo on the map must stay visible. */}
-            {plate ? <Plate {...glassProps} style={[styles.plate, !hasGlass && styles.plateFallback]}>{plate}</Plate> : null}
+            {flag || plate ? (
+              <Plate {...glassProps} style={[styles.plate, !hasGlass && styles.plateFallback]}>
+                {flag ? <Flag code={flag} size={24} /> : plate}
+                {flag && sub ? <Text style={styles.country} numberOfLines={1}>{sub}</Text> : null}
+              </Plate>
+            ) : null}
           </View>
         ) : null}
 
-        {title.length > BAR_FITS ? <Text style={styles.fullName}>{title}</Text> : null}
+        {kind || (sub && !onPicture) ? (
+          <View style={styles.head}>
+            {kind ? <Text style={styles.name} numberOfLines={3}>{title}</Text> : null}
+            {sub && !onPicture ? <Text style={styles.sub}>{sub}</Text> : null}
+          </View>
+        ) : null}
         {badge ? <View style={styles.badge}>{badge}</View> : null}
 
         {children}
@@ -66,17 +79,6 @@ export function SheetPage({ hero, tall, plate, title, sub, badge, onEdit, onDele
         ) : null}
       </ScrollView>
     </>
-  );
-}
-
-/** Name and grey line in the bar, centred between its two buttons. */
-function SheetTitle({ title, sub }: { title: string; sub?: string | null }) {
-  const { width } = useWindowDimensions();
-  return (
-    <View style={[styles.bar, { maxWidth: width - 2 * BAR_BUTTON }]}>
-      <Text style={styles.title} numberOfLines={1} accessibilityRole="header">{title}</Text>
-      {sub ? <Text style={styles.sub} numberOfLines={1}>{sub}</Text> : null}
-    </View>
   );
 }
 
@@ -111,6 +113,9 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 12,
     left: 12,
+    maxWidth: '80%',
+    flexDirection: 'row',
+    gap: 8,
     height: 44,
     minWidth: 44,
     borderRadius: 14,
@@ -120,10 +125,10 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   plateFallback: { backgroundColor: 'rgba(255,255,255,0.9)' },
-  bar: { alignItems: 'center' },
-  title: { ...Typography.titleSmall, fontSize: FontSize.body, textAlign: 'center' },
-  sub: { ...Typography.bodySmall, color: Colors.textSecondary, textAlign: 'center' },
-  fullName: { ...Typography.titleMedium, textAlign: 'center', paddingHorizontal: 4 },
+  head: { alignItems: 'center', gap: 4, paddingVertical: 4, paddingHorizontal: 4 },
+  name: { ...Typography.displayMedium, fontSize: FontSize.title1, fontWeight: '700', textAlign: 'center' },
+  sub: { ...Typography.titleSmall, fontWeight: '400', color: Colors.textSecondary, textAlign: 'center' },
+  country: { ...Typography.titleSmall, fontSize: FontSize.subheadline, flexShrink: 1 },
   badge: { alignItems: 'center' },
   delete: { alignItems: 'center', marginTop: 10, paddingVertical: 14 },
   deleteText: { ...Typography.bodyMedium, color: Colors.error },

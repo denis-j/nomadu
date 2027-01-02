@@ -3,7 +3,6 @@ import { Alert } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { deleteJourneyLeg, getJourneyWithLegs, parseDate, type JourneyLeg } from '../../../../lib/database';
-import { Flag } from '../../../../components/Flag';
 import { bedText, nightsText } from '../../../../components/stayText';
 import { SectionLabel } from '../../../../components/visaForm';
 import { SheetMap, SheetPage } from '../../../../components/SheetPage';
@@ -190,7 +189,7 @@ export default function StopInfoScreen() {
   return (
     <SheetPage
       hero={hasCoords && <SheetMap latitude={latitude} longitude={longitude} />}
-      plate={<Flag code={countryCode} size={28} />}
+      flag={countryCode}
       title={city}
       sub={countryName(country)}
       onEdit={readOnly ? undefined : handleEdit}

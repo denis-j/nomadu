@@ -92,10 +92,13 @@ variant, and do not restyle one locally.
   of a sheet, and no hand-built checkmark. `CloudyButton` stays for pages, empty states,
   sign-in and onboarding.
 - **What shows one thing has its pencil at the top right, and deleting is the last line.** A sheet
-  (stop, stay, place, activity, expense, city) is `SheetPage` (`components/SheetPage.tsx`): its name is the
-  title in the native header with a grey line under it, never the kind of thing ("Stop"), the pencil beside
-  it is `HeaderAction edit`, the picture or map lies below with the page's margins. The form is the next page of the same sheet: a folder with `_layout.tsx`
-  (`SheetStack`), `index.tsx` and `edit.tsx`, and saving leads back. No second sheet on top, no "Edit"
+  (stop, stay, place, activity, expense, city) is `SheetPage` (`components/SheetPage.tsx`): the bar
+  holds the native `title`, one line in the system's size, never a `headerTitle` of our own. For a place
+  (stop, timeline entry, city) that is its name, and the country lies with its `flag` on the picture. A name
+  that can be long (stay, activity, expense) stands big on the page, and the bar says the `kind`. The pencil
+  beside the title is `HeaderAction edit`, the picture or map lies below with the page's margins. The form
+  is the next page of the same sheet: a folder with `_layout.tsx` (`SheetStack`), `index.tsx` and
+  `edit.tsx`, and saving leads back. No second sheet on top, no "Edit"
   at the bottom. A full page puts the same pencil into `headerRight`.
 - **A form that belongs to a place opens with `FormHead`** (`components/FormHead.tsx`): flag, name, grey
   line, a pill with the one fact that counts (days, "until"). A form about something else (expense,

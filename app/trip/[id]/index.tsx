@@ -7,7 +7,6 @@ import { MissingRoute } from '../../../components/MissingRoute';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { reportError } from '../../../lib/monitoring';
 import { showToast } from '../../../lib/toast';
-import { Flag } from '../../../components/Flag';
 import { SectionLabel } from '../../../components/visaForm';
 import { DetailCard, DetailRow, DetailSeparator } from '../../../components/SheetRows';
 import { SheetMap, SheetPage } from '../../../components/SheetPage';
@@ -91,7 +90,7 @@ export default function TripDetailScreen() {
     <>
       <SheetPage
         hero={trip.latitude && trip.longitude ? <SheetMap latitude={trip.latitude} longitude={trip.longitude} /> : null}
-        plate={<Flag code={trip.country_code} size={28} />}
+        flag={trip.country_code}
         title={trip.city}
         sub={countryName(trip.country)}
         badge={isActive && (

@@ -5,7 +5,6 @@ import * as Haptics from 'expo-haptics';
 import { getTripsByCity, parseDate, Trip } from '../../lib/database';
 import { MissingRoute } from '../../components/MissingRoute';
 import { useTranslation } from '../../contexts/LanguageContext';
-import { Flag } from '../../components/Flag';
 import { SheetMap, SheetPage } from '../../components/SheetPage';
 import { StatRow, StatTile } from '../../components/StatTile';
 import { SectionLabel } from '../../components/visaForm';
@@ -83,7 +82,7 @@ export default function CityDetailScreen() {
     <>
       <SheetPage
         hero={coordTrip?.latitude && coordTrip?.longitude ? <SheetMap latitude={coordTrip.latitude} longitude={coordTrip.longitude} /> : null}
-        plate={<Flag code={countryCode} size={28} />}
+        flag={countryCode}
         title={city}
         sub={countryName(country)}
       >
