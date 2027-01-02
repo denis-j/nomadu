@@ -7,6 +7,7 @@ import { PlaceMap } from '../../../components/activities/PlaceMap';
 import { Dropdown } from '../../../components/Dropdown';
 import { EmptyState } from '../../../components/EmptyState';
 import { Flag } from '../../../components/Flag';
+import { HeaderAction } from '../../../components/HeaderAction';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { PillRow } from '../../../components/PillRow';
 import { PosterCard } from '../../../components/PosterCard';
@@ -104,6 +105,7 @@ export default function StaysScreen() {
   /** Seen from the whole trip the form also asks which stop it is for. */
   const addByHand = () => go('stay-option-edit', all ? { journeyId: String(journeyId) } : {});
   const owner = journey.shared_owner_name ?? null;
+  const bed = !all && plan && isBooked(plan) ? plan : null;
 
   return (
     <>
@@ -112,7 +114,12 @@ export default function StaysScreen() {
           title: t('stays.title'),
           headerRight: readOnly
             ? undefined
-            : () => <AddPlace stopSyncId={leg.sync_id!} city={all ? leg.city : null} onSearch={() => go('stay-search')} onManual={addByHand} />,
+            : () => (
+              <View style={styles.headerActions}>
+                {bed && <HeaderAction edit onPress={() => editBooking(go, bed)} label={t('common.edit')} />}
+                <AddPlace stopSyncId={leg.sync_id!} city={all ? leg.city : null} onSearch={() => go('stay-search')} onManual={addByHand} />
+              </View>
+            ),
         }}
       />
       {/* One list for every state, as on the things to do: the pills stay where they were scrolled to. */}
@@ -169,6 +176,12 @@ export default function StaysScreen() {
 const MARGIN = 16;
 
 type Go = (screen: string, extra?: Record<string, string>) => void;
+
+/** The form for a booked place and its booking in one. */
+function editBooking(go: Go, plan: AccommodationPlan) {
+  const place = primaryOption(plan);
+  go('stay-option-edit', { booked: '1', ...(place && { optionId: place.id }) });
+}
 
 /** How many places the search has come across for a stop. */
 const useSeenCount = (stopSyncId: string) => Object.keys(useHunt(stopSyncId)?.places ?? {}).length;
@@ -532,7 +545,6 @@ function Bed({ plan, place, photo, address, point, width, leg, others, dates, no
   }
   const b = plan.booking;
   const where = address ?? place?.address ?? null;
-  const edit = () => go('stay-option-edit', { booked: '1', ...(place && { optionId: place.id }) });
   const arriving = !readOnly && (!b?.check_in_info || !address) && toYmd(new Date()) <= plan.check_out;
 
   const rows = ([
@@ -589,7 +601,7 @@ function Bed({ plan, place, photo, address, point, width, leg, others, dates, no
       )}
 
       <View style={styles.list}>
-        {arriving && <SlotCard icon="key-outline" title={t('stays.arrive')} sub={t('stays.arriveSub')} onPress={edit} />}
+        {arriving && <SlotCard icon="key-outline" title={t('stays.arrive')} sub={t('stays.arriveSub')} onPress={() => editBooking(go, plan)} />}
         <DetailCard>
           {rows.map(([icon, label, value, paragraph], i) => (
             <Fragment key={label}>
@@ -637,9 +649,6 @@ function Bed({ plan, place, photo, address, point, width, leg, others, dates, no
 
       {!readOnly && (
         <View style={styles.actions}>
-          <TouchableOpacity onPress={edit} activeOpacity={0.5}>
-            <Text style={styles.actionText}>{t('common.edit')}</Text>
-          </TouchableOpacity>
           <TouchableOpacity onPress={takeBack} activeOpacity={0.5}>
             <Text style={styles.deleteText}>{t('stays.unbook')}</Text>
           </TouchableOpacity>
@@ -674,6 +683,6 @@ const styles = StyleSheet.create({
   noteLink: { fontWeight: '600', color: Colors.text },
   notesText: { ...Typography.bodySmall, fontSize: FontSize.subheadline, lineHeight: 20 },
   actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, paddingVertical: 14 },
-  actionText: { ...Typography.bodyMedium, fontWeight: '600' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   deleteText: { ...Typography.bodyMedium, color: Colors.error },
 });

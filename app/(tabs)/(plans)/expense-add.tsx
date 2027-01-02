@@ -3,15 +3,16 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Image } from 'expo-image';
+import { FormSeparator } from '../../../components/FormField';
 import { FormScrollView } from '../../../components/FormScrollView';
-import { Calendar, type DateData } from '../../../components/Calendar';
 import * as Haptics from 'expo-haptics';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount } from '../../../components/accommodationForm';
 import { Face } from '../../../components/expenses/Face';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { PillRow } from '../../../components/PillRow';
-import { StopPick } from '../../../components/StopPick';
-import { Card, ChoiceRow, Hint, SectionLabel, visaFormStyles } from '../../../components/visaForm';
+import { Avatar } from '../../../components/TravellerAvatars';
+import { StopRow } from '../../../components/StopPick';
+import { Card, ChoiceRow, DateRow, Hint, PickRow, SectionLabel, dayMark, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
 import { useTravellerPeople } from '../../../hooks/useExpenses';
@@ -67,17 +68,6 @@ interface Start {
   /** The stop of the stay it is for. */
   stay: string | null;
 }
-
-const CALENDAR_THEME = {
-  calendarBackground: 'transparent',
-  todayTextColor: Colors.text,
-  arrowColor: Colors.text,
-  textDayFontSize: 15,
-  textMonthFontSize: 16,
-  textMonthFontWeight: '600' as const,
-  textDayHeaderFontSize: 12,
-  textDayHeaderFontWeight: '600' as const,
-};
 
 /**
  * An expense, as a form like the others: amount and name, the day and the
@@ -305,6 +295,8 @@ function Form({
   const label = (t: JourneyTraveller) => travellerName(travellerLabel(t, uid, owner));
   const listed = travellers.filter((t) => t.sync_id);
   const alone = !betweenPeople(travellerIds, existing ? [existing] : []);
+  const placed = stops.some((s) => s.id);
+  const payer = paidBy ? faces.get(paidBy) : null;
   // Who paid may have left the trip since, and is still the one who did.
   const formerPayer = existing?.paid_by && !travellerIds.includes(existing.paid_by) ? existing.paid_by : null;
 
@@ -329,35 +321,30 @@ function Form({
         )}
 
         <Card>
-          <Pressable style={styles.pickRow} onPress={() => { Haptics.selectionAsync(); setPickingDate((v) => !v); }} accessibilityRole="button" accessibilityState={{ expanded: pickingDate }}>
-            <Text style={styles.pickLabel}>{t('expenses.date')}</Text>
-            <View style={styles.dateRight}>
-              <Text style={styles.pickValue}>{date === today ? t('expenses.today') : formatDay(date)}</Text>
-              <Ionicons name={pickingDate ? 'chevron-up' : 'chevron-down'} size={14} color={Colors.textTertiary} />
-            </View>
-          </Pressable>
-          {pickingDate && (
-            <>
-              <View style={styles.separator} />
-              <View style={styles.calendar}>
-                <Calendar
-                  current={date}
-                  maxDate={today}
-                  markedDates={{ [date]: { selected: true, selectedColor: Colors.text } }}
-                  onDayPress={(day: DateData) => { Haptics.selectionAsync(); byHand.current.date = true; setDate(day.dateString); setPickingDate(false); }}
-                  theme={CALENDAR_THEME}
-                />
-              </View>
-            </>
-          )}
-          {stops.some((s) => s.id) && (
-            <>
-              <View style={styles.separator} />
-              <View style={styles.pickRow}>
-                <Text style={styles.pickLabel}>{t('expenses.stop')}</Text>
-                <StopPick legs={legs} stopId={stopId} title={t('expenses.stop')} onPick={setStopPicked} textStyle={styles.pickValue} />
-              </View>
-            </>
+          <DateRow
+            label={t('expenses.date')}
+            value={date === today ? t('expenses.today') : formatDay(date)}
+            open={pickingDate}
+            onToggle={() => setPickingDate((v) => !v)}
+            calendar={{
+              current: date,
+              maxDate: today,
+              ...dayMark(date),
+              onDayPress: (day) => { Haptics.selectionAsync(); byHand.current.date = true; setDate(day.dateString); setPickingDate(false); },
+            }}
+            last={!placed && alone}
+          />
+          {placed && <StopRow legs={legs} stopId={stopId} onPick={setStopPicked} last={alone} />}
+          {!alone && (
+            <PickRow
+              label={t('expenses.paidBy')}
+              value={paidBy && nameOf(paidBy)}
+              leading={payer && <Avatar person={payer} size={22} />}
+              options={[...travellerIds, ...(formerPayer ? [formerPayer] : [])].map((id) => ({ id, label: nameOf(id) }))}
+              selected={paidBy}
+              onPick={setPaidBy}
+              last
+            />
           )}
         </Card>
 
@@ -376,23 +363,6 @@ function Form({
 
         {!alone && (
           <>
-            <SectionLabel>{t('expenses.paidBy')}</SectionLabel>
-            <Card>
-              {listed.map((t, i) => (
-                <ChoiceRow
-                  key={t.sync_id}
-                  title={label(t)}
-                  leading={<Face person={faces.get(t.sync_id!)} />}
-                  selected={paidBy === t.sync_id}
-                  onPress={() => setPaidBy(t.sync_id)}
-                  last={i === listed.length - 1 && !formerPayer}
-                />
-              ))}
-              {formerPayer && (
-                <ChoiceRow title={nameOf(formerPayer)} leading={<Face person={null} />} selected={paidBy === formerPayer} onPress={() => setPaidBy(formerPayer)} last />
-              )}
-            </Card>
-
             <SectionLabel>{t('expenses.splitAmong')}</SectionLabel>
             <Card>
               {listed.map((t, i) => (
@@ -431,7 +401,7 @@ function Form({
             <SectionLabel>{t('expenses.receipt')}</SectionLabel>
             <Card>
               <SourceRow icon="camera-outline" title={t('expenses.takePhoto')} subtitle={t('expenses.billTicket')} onPress={() => addReceipt('camera')} />
-              <View style={styles.separator} />
+              <FormSeparator />
               <SourceRow icon="images-outline" title={t('expenses.fromPhotos')} subtitle={t('expenses.screenshotPhoto')} onPress={() => addReceipt('library')} />
             </Card>
           </>
@@ -464,12 +434,6 @@ const styles = StyleSheet.create({
   reading: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, marginTop: -6 },
   readingText: { ...Typography.bodySmall, color: Colors.textSecondary },
 
-  pickRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 16, gap: 12 },
-  pickLabel: { ...Typography.titleSmall, fontWeight: '500' },
-  pickValue: { ...Typography.titleSmall, fontWeight: '500', fontVariant: ['tabular-nums'] },
-  dateRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  calendar: { marginHorizontal: -12, paddingVertical: 4 },
-  separator: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0, 0, 0, 0.08)', marginHorizontal: -20 },
 
   sourceRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, minHeight: 60 },
   pickedRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 },

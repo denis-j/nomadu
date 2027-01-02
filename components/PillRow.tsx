@@ -25,7 +25,7 @@ export interface PillOption {
 /**
  * Horizontal row of pills, the app's filter control (years on the stats
  * screens, travellers in the document wallet). On iOS 26+ each pill is a
- * Liquid Glass capsule, tinted when active; older devices get flat surface
+ * Liquid Glass capsule, white, black when active; older devices get flat surface
  * pills. Tapping an already active pill is a no-op, so callers can treat
  * onPress as "became active".
  *
@@ -115,7 +115,7 @@ export function PillRow({ options, tabular = false, bleed = 16 }: { options: Pil
               key={opt.key}
               onLayout={measured(opt.key)}
               glassEffectStyle="regular"
-              tintColor={opt.active ? Colors.text : undefined}
+              tintColor={opt.active ? Colors.text : Colors.surface}
               isInteractive
               style={styles.pillGlass}
             >

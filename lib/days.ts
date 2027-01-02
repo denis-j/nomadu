@@ -49,6 +49,13 @@ export function fromYmd(ymd: string): Date {
   return new Date(y, m - 1, d, 12);
 }
 
+/** `days` after a YYYY-MM-DD, or before it. */
+export function addDays(ymd: string, days: number): string {
+  const d = fromYmd(ymd);
+  d.setDate(d.getDate() + days);
+  return toYmd(d);
+}
+
 /**
  * An itinerary is a chain: each stop starts the day after the previous one
  * ends, and a stop's length is what it owns. Reordering, inserting or

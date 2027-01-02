@@ -1,12 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { Flag } from '../../../components/Flag';
 import { FormScrollView } from '../../../components/FormScrollView';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
-import { Card, ChoiceRow, SectionLabel, SwitchRow, visaFormStyles } from '../../../components/visaForm';
+import { StopRow } from '../../../components/StopPick';
+import { Card, SectionLabel, SwitchRow, visaFormStyles } from '../../../components/visaForm';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useAccommodation, useJourneyAccommodations } from '../../../hooks/useAccommodations';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
@@ -15,7 +15,6 @@ import { changeAccommodation, newPlaceId } from '../../../lib/accommodations';
 import { track } from '../../../lib/analytics';
 import { currencyForCountry } from '../../../lib/currencies';
 import { getJourneyWithLegs, type JourneyLeg } from '../../../lib/database';
-import { formatDayRange } from '../../../lib/days';
 import { errorText } from '../../../lib/i18n/errorText';
 import { askToReplace } from '../../../components/stayText';
 import { editBooking, editPlace, exactAddress, fileNewPlace, hasDetails, isBooked, totalPrice, touched, type BookingFields, type Money, type PlaceFields } from '../../../lib/stayPlan';
@@ -102,31 +101,19 @@ function NewPlaceOfTrip({ title, params }: { title: string; params: Params }) {
   return (
     <PlaceForm title={title} plan={plans.get(chosen.stopSyncId) ?? null} place={null} params={chosen}>
       {leg && legs.length > 1 && (
-        <>
-          <SectionLabel>{t('activities.stop')}</SectionLabel>
-          <Card>
-            {legs.map((l, i) => {
-              const plan = plans.get(l.sync_id!);
-              return (
-                <ChoiceRow
-                  key={l.sync_id}
-                  leading={<Flag code={l.country_code} size={18} />}
-                  title={l.city}
-                  subtitle={[formatDayRange(l.start_date, l.end_date), plan && isBooked(plan) ? t('stays.booked') : null].filter(Boolean).join(' · ')}
-                  selected={l.sync_id === stopId}
-                  onPress={() => setStopId(l.sync_id!)}
-                  last={i === legs.length - 1}
-                />
-              );
-            })}
-          </Card>
-        </>
+        <StopRow
+          legs={legs}
+          stopId={stopId}
+          onPick={(id) => id && setStopId(id)}
+          without={false}
+          note={(l) => { const plan = plans.get(l.sync_id!); return plan && isBooked(plan) ? t('stays.booked') : null; }}
+        />
       )}
     </PlaceForm>
   );
 }
 
-/** `children` is what only a new place is asked, after what it is and costs. */
+/** `children` is a row only a new place has: which stop it is for. */
 function PlaceForm({ title, plan, place, params, children }: { title: string; plan: AccommodationPlan | null; place: AccommodationOption | null; params: Params; children?: ReactNode }) {
   const { t } = useTranslation();
   const { saving, save } = useSave(params);
@@ -174,13 +161,12 @@ function PlaceForm({ title, plan, place, params, children }: { title: string; pl
       <Stack.Screen options={{ title, headerRight: () => <HeaderAction onPress={submit} label={t('common.save')} disabled={saving || !name.trim()} /> }} />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
         <Card>
+          {children}
           <TextRow label={t('stays.namePlaceholder')} value={name} onCommit={setName} live autoCapitalize="words" />
           <TextRow label={t('plans.link')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" />
           <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live autoCapitalize="words" />
           <MoneyRow label={t('stays.totalPrice')} amount={total} currency={currency} suggested={suggested} onCommit={(a, c) => { setTotal(a); setCurrency(c); }} live last />
         </Card>
-
-        {children}
 
         {!place && (
           <Card>

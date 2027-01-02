@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { MenuView } from '@react-native-menu/menu';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { Colors } from '../constants/colors';
 
@@ -64,6 +65,11 @@ export function Dropdown({
       <View>{children}</View>
     </MenuView>
   );
+}
+
+/** Beside a value that opens a menu. A single chevron is for what unfolds in place, like a calendar. */
+export function MenuMark({ size = 14 }: { size?: number }) {
+  return <Ionicons name="chevron-expand" size={size} color={Colors.textTertiary} />;
 }
 
 const styles = StyleSheet.create({

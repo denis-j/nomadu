@@ -5,7 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { httpsCallable } from 'firebase/functions';
-import { Card, SectionLabel } from '../../../components/visaForm';
+import { Card, ChoiceRow, SectionLabel } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography, FontSize } from '../../../constants/typography';
 import { TOKEN_ENV_NAME, agentSetupText } from '../../../lib/agentSetup';
@@ -14,6 +14,7 @@ import { showToast } from '../../../lib/toast';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormField } from '../../../components/FormField';
+import { GlassPill } from '../../../components/GlassPill';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { errorText } from '../../../lib/i18n/errorText';
 
@@ -109,56 +110,19 @@ export default function ConnectAgentSheet() {
         </Card>
         <View style={styles.chips}>
           {NAME_SUGGESTIONS.map((name) => (
-            <Pressable
-              key={name}
-              style={[styles.chip, label === name && styles.chipOn]}
-              onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setLabel(name); }}
-            >
+            <GlassPill key={name} active={label === name} onPress={() => { Haptics.selectionAsync(); setLabel(name); }}>
               <Text style={[styles.chipText, label === name && styles.chipTextOn]}>{name}</Text>
-            </Pressable>
+            </GlassPill>
           ))}
         </View>
 
         <SectionLabel>{t('agent.canChange')}</SectionLabel>
         <Card>
-          <Choice
-            on={!editTimeline}
-            icon="eye-outline"
-            title={t('agent.readOnlyTitle')}
-            text={t('agent.readOnlyText')}
-            onPress={() => setEditTimeline(false)}
-          />
-          <View style={styles.separator} />
-          <Choice
-            on={editTimeline}
-            icon="create-outline"
-            title={t('agent.readEditTitle')}
-            text={t('agent.readEditText')}
-            onPress={() => setEditTimeline(true)}
-          />
+          <ChoiceRow title={t('agent.readOnlyTitle')} subtitle={t('agent.readOnlyText')} selected={!editTimeline} onPress={() => setEditTimeline(false)} />
+          <ChoiceRow title={t('agent.readEditTitle')} subtitle={t('agent.readEditText')} selected={editTimeline} onPress={() => setEditTimeline(true)} last />
         </Card>
       </ScrollView>
     </>
-  );
-}
-
-function Choice({ on, icon, title, text, onPress }: { on: boolean; icon: keyof typeof Ionicons.glyphMap; title: string; text: string; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={() => { Haptics.selectionAsync(); onPress(); }}
-      style={({ pressed }) => [styles.choice, pressed && { opacity: 0.6 }]}
-      accessibilityRole="radio"
-      accessibilityState={{ selected: on }}
-    >
-      <View style={styles.choiceIcon}>
-        <Ionicons name={icon} size={17} color={Colors.text} />
-      </View>
-      <View style={styles.choiceBody}>
-        <Text style={styles.rowTitle}>{title}</Text>
-        <Text style={styles.rowText}>{text}</Text>
-      </View>
-      <Ionicons name={on ? 'checkmark-circle' : 'ellipse-outline'} size={22} color={on ? Colors.text : Colors.border} />
-    </Pressable>
   );
 }
 
@@ -174,17 +138,8 @@ function SecondaryButton({ icon, label, onPress }: { icon: keyof typeof Ionicons
 const styles = StyleSheet.create({
   content: { padding: 20, gap: 14, paddingBottom: 40 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { backgroundColor: Colors.primary + '18', borderRadius: 10, paddingHorizontal: 10, paddingVertical: 4 },
-  chipOn: { backgroundColor: Colors.primary },
-  chipText: { ...Typography.bodySmall, fontWeight: '700', color: Colors.primary },
+  chipText: { ...Typography.label, fontWeight: '600' },
   chipTextOn: { color: Colors.white },
-  choice: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 14 },
-  choiceIcon: {
-    width: 30, height: 30, borderRadius: 15,
-    backgroundColor: Colors.surfaceSecondary,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  choiceBody: { flex: 1, gap: 3 },
   rowTitle: { ...Typography.titleSmall, fontWeight: '600' },
   rowText: { ...Typography.bodySmall, color: Colors.textSecondary, lineHeight: 19 },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: 'rgba(0,0,0,0.08)', marginHorizontal: -20 },

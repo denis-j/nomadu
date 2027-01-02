@@ -21,8 +21,12 @@ interface Options {
   ownInputOnly?: boolean;
 }
 
+/** Set by `SheetStack`: a form in there sits in a `formSheet`, on Android too. */
+export const InnerSheet = createContext(false);
+
 function useAskFirst(changed: boolean, { text, androidSheet }: Options = {}) {
   const { t } = useTranslation();
+  const inner = useContext(InnerSheet);
   const navigation = useNavigation();
   const left = useRef(false);
   const mounted = useRef(true);
@@ -40,7 +44,7 @@ function useAskFirst(changed: boolean, { text, androidSheet }: Options = {}) {
     };
     // Android has already slid its sheet away when it reports the swipe;
     // held back here, it would stay open but out of sight.
-    const alreadyGone = Platform.OS === 'android' && !!androidSheet && action.type === 'POP';
+    const alreadyGone = Platform.OS === 'android' && (!!androidSheet || inner) && action.type === 'POP';
     if (left.current || !LEAVING.includes(action.type) || alreadyGone) {
       leave();
       return;

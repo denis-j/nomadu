@@ -1016,7 +1016,7 @@ function AISuggestionsSection({
 
           {showInput && (
             <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.aiInputRow}>
-              <FormCard style={styles.aiInputCard}>
+              <FormCard glass style={styles.aiInputCard}>
                 <FormField
                   value={draft}
                   onChangeText={setDraft}

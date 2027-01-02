@@ -247,7 +247,7 @@ export default function CitizenshipScreen() {
           </Animated.View>
 
           <Animated.View entering={FadeIn.delay(150).duration(400)} style={styles.searchWrap}>
-            <FormCard>
+            <FormCard glass>
               <FormField
                 value={query}
                 onChangeText={setQuery}

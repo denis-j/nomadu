@@ -4,7 +4,9 @@ import { Image } from 'expo-image';
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
+import { MenuMark } from './Dropdown';
 import { Flag } from './Flag';
+import { FormSeparator } from './FormField';
 import { useTranslation } from '../contexts/LanguageContext';
 import { Colors } from '../constants/colors';
 import { Typography, FontSize } from '../constants/typography';
@@ -22,11 +24,11 @@ const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
  */
 
 export function DetailCard({ children }: { children: React.ReactNode }) {
-  return <GlassCard {...glassProps} style={[styles.card, !hasGlass && styles.cardFallback]}>{children}</GlassCard>;
+  return <View style={styles.card}>{children}</View>;
 }
 
 export function DetailSeparator() {
-  return <View style={styles.separator} />;
+  return <View style={styles.separator}><FormSeparator /></View>;
 }
 
 /** `color` is for a value that warns, a visa that is missing. */
@@ -77,7 +79,7 @@ export function LinkCard({
   const [broken, setBroken] = useState<string | null>(null);
   return (
     <Pressable onPress={onPress} style={({ pressed }) => pressed && { opacity: 0.7 }}>
-      <GlassCard {...glassProps} style={[styles.card, styles.linkCard, !hasGlass && styles.cardFallback]}>
+      <View style={[styles.card, styles.linkCard]}>
         {image && broken !== image ? (
           <Image source={{ uri: image }} style={styles.linkImage} contentFit="cover" transition={150} onError={() => setBroken(image)} />
         ) : (
@@ -91,7 +93,7 @@ export function LinkCard({
         </View>
         {right}
         <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
-      </GlassCard>
+      </View>
     </Pressable>
   );
 }
@@ -120,7 +122,7 @@ export function SectionControl({ label, menu, onPress }: { label: string; menu?:
   const body = (
     <View style={styles.sectionControl}>
       <Text style={styles.sectionControlText}>{label}</Text>
-      {menu && <Ionicons name="chevron-down" size={12} color={Colors.textTertiary} />}
+      {menu && <MenuMark />}
     </View>
   );
   if (!onPress) return body;
@@ -253,9 +255,10 @@ export function OfferCard({
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 16, padding: 18, overflow: 'hidden' },
+  // White, like the card of a form (see FormCard): glass was grey in one sheet and white in the next.
+  card: { borderRadius: 20, borderCurve: 'continuous', paddingVertical: 18, paddingHorizontal: 20, overflow: 'hidden', backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.border },
   cardFallback: { backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border },
-  separator: { height: 1, backgroundColor: Colors.border, marginVertical: 12 },
+  separator: { marginVertical: 14 },
   detailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12 },
   detailLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   detailLabel: { ...Typography.bodySmall, fontSize: FontSize.subheadline, color: Colors.textSecondary },

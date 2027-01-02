@@ -4,7 +4,8 @@ import { Colors, systemColor } from '../constants/colors';
 
 /**
  * The one way a sheet moves on: top right in its native header. A checkmark
- * saves, an arrow goes to the next step.
+ * saves, an arrow goes to the next step, a pencil opens the form of what is
+ * shown.
  *
  * `disabled` takes no taps. `dim` looks disabled but still takes them, for a
  * form that says on the tap what is missing.
@@ -13,6 +14,7 @@ export function HeaderAction({
   onPress,
   label,
   next,
+  edit,
   disabled,
   dim,
   busy,
@@ -20,6 +22,7 @@ export function HeaderAction({
   onPress: () => void;
   label: string;
   next?: boolean;
+  edit?: boolean;
   disabled?: boolean;
   dim?: boolean;
   busy?: boolean;
@@ -36,7 +39,7 @@ export function HeaderAction({
       style={({ pressed }) => [(disabled || dim) && styles.dimmed, pressed && styles.pressed]}
     >
       <SymbolView
-        name={next ? { ios: 'arrow.right', android: 'arrow_forward' } : { ios: 'checkmark', android: 'check' }}
+        name={edit ? { ios: 'pencil', android: 'edit' } : next ? { ios: 'arrow.right', android: 'arrow_forward' } : { ios: 'checkmark', android: 'check' }}
         tintColor={systemColor('label')}
         weight="semibold"
         size={next ? 20 : 22}

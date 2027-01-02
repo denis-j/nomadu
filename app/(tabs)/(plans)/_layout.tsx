@@ -39,20 +39,12 @@ export default function PlansStack() {
         name="stop-info"
         options={{
           // Like a stay's sheet: the map is the header, and the sheet opens
-          // full so map, stats and details are all there at once.
+          // full so map, stats and details are all there at once. Its own
+          // stack holds the stop and the form that edits it.
           headerShown: false,
           presentation: 'formSheet',
           sheetGrabberVisible: true,
           sheetAllowedDetents: [1.0],
-          contentStyle: { backgroundColor: sheetBackground },
-        }}
-      />
-      <Stack.Screen
-        name="edit-stop"
-        options={{
-          presentation: sheetWithHeader,
-          sheetGrabberVisible: true,
-          sheetAllowedDetents: [0.85, 1.0],
           contentStyle: { backgroundColor: sheetBackground },
         }}
       />

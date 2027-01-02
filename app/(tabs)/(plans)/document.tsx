@@ -12,6 +12,7 @@ import { FileViewer, shareFile } from '../../../components/FileViewer';
 import { deleteDocumentEverywhere } from '../../../lib/documentSync';
 import { reportError } from '../../../lib/monitoring';
 import { showToast } from '../../../lib/toast';
+import { HeaderAction } from '../../../components/HeaderAction';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { parseSyncStamp } from '../../../lib/syncTime';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -107,9 +108,12 @@ export default function DocumentScreen() {
         options={{
           title: doc?.title ?? '',
           headerRight: () => (
-            <Pressable onPress={share} hitSlop={8} disabled={!doc || missing} accessibilityRole="button" accessibilityLabel={t('document.shareDocument')}>
-              <Ionicons name="share-outline" size={22} color={Colors.text} />
-            </Pressable>
+            <View style={styles.headerActions}>
+              {canChange && meta && !meta.hidden && <HeaderAction edit onPress={edit} label={t('common.edit')} />}
+              <Pressable onPress={share} hitSlop={8} disabled={!doc || missing} accessibilityRole="button" accessibilityLabel={t('document.shareDocument')}>
+                <Ionicons name="share-outline" size={22} color={Colors.text} />
+              </Pressable>
+            </View>
           ),
         }}
       />
@@ -125,11 +129,6 @@ export default function DocumentScreen() {
             </View>
             {canChange && (
               <View style={styles.actions}>
-                {!meta.hidden && (
-                  <TouchableOpacity onPress={edit} activeOpacity={0.5} hitSlop={8} accessibilityRole="button">
-                    <Text style={styles.editText}>{t('common.edit')}</Text>
-                  </TouchableOpacity>
-                )}
                 <TouchableOpacity onPress={remove} activeOpacity={0.5} hitSlop={8} accessibilityRole="button">
                   <Text style={styles.deleteText}>{t('common.delete')}</Text>
                 </TouchableOpacity>
@@ -155,6 +154,6 @@ const styles = StyleSheet.create({
   },
   captionText: { ...Typography.bodySmall, color: Colors.textSecondary, flexShrink: 1 },
   actions: { flexDirection: 'row', justifyContent: 'center', gap: 32, paddingVertical: 14 },
-  editText: { ...Typography.bodyMedium, fontWeight: '600' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
   deleteText: { ...Typography.bodyMedium, color: Colors.error },
 });

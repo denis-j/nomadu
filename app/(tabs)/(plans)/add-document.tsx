@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, Text } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import { FormScrollView } from '../../../components/FormScrollView';
-import { Card, ChoiceRow, Hint, SectionLabel, visaFormStyles } from '../../../components/visaForm';
+import { Card, Hint, PickRow, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { PillRow } from '../../../components/PillRow';
 import { Avatar, avatarPeople } from '../../../components/TravellerAvatars';
 import { Colors } from '../../../constants/colors';
@@ -30,7 +29,7 @@ import { useTranslation } from '../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { useJourneyExists } from '../../../hooks/useJourneyExists';
 import { track } from '../../../lib/analytics';
-import { FormField } from '../../../components/FormField';
+import { FormField, FormSeparator } from '../../../components/FormField';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { travellerName } from '../../../lib/i18n/translate';
 
@@ -62,7 +61,8 @@ export default function AddDocumentScreen() {
   return <AddDocumentScreenContent />;
 }
 
-const FACE = 28;
+const EVERYONE = 'everyone';
+const SOMEONE_ELSE = 'else';
 
 /**
  * A sensible name to start from, the extension is noise here. The Android
@@ -209,6 +209,9 @@ function AddDocumentScreenContent() {
   // On a friend's trip only oneself and everyone: what the owner's wallet
   // shows of one's documents is exactly that.
   const holders = owner ? travellers.filter((x) => x.uid === uid) : travellers;
+  const holder = holders.find((x) => x.id === travellerId);
+  const face = holder && faces.get(String(holder.id));
+  const nameFor = (x: JourneyTraveller) => travellerName(travellerLabel(x, uid, owner));
 
   return (
     <>
@@ -238,6 +241,24 @@ function AddDocumentScreenContent() {
             onChangeText={setTitle}
             returnKeyType="done"
           />
+          {!theirs && (
+            <>
+              <FormSeparator />
+              <PickRow
+                label={t('documents.person')}
+                value={travellerId === null ? t('documents.everyone') : holder && nameFor(holder)}
+                leading={face && <Avatar person={face} size={22} />}
+                options={[
+                  ...holders.map((x) => ({ id: String(x.id), label: nameFor(x) })),
+                  { id: EVERYONE, label: t('documents.everyone'), subtitle: t('addDoc.everyoneSub'), icon: 'person.2' },
+                  ...(owner ? [] : [{ id: SOMEONE_ELSE, label: t('addDoc.someoneElse'), subtitle: t('addDoc.someoneElseSub'), icon: 'person.badge.plus' }]),
+                ]}
+                selected={travellerId === null ? EVERYONE : holder && String(holder.id)}
+                onPick={(id) => (id === SOMEONE_ELSE ? addTraveller() : setTravellerId(id === EVERYONE ? null : Number(id)))}
+                last
+              />
+            </>
+          )}
         </Card>
 
         <SectionLabel>{t('addDoc.kind')}</SectionLabel>
@@ -252,60 +273,12 @@ function AddDocumentScreenContent() {
           }))}
         />
 
-        {!theirs && (
-          <>
-            <SectionLabel>{t('documents.person')}</SectionLabel>
-            <Card>
-              {holders.map((x) => {
-                const person = faces.get(String(x.id));
-                return (
-                  <ChoiceRow
-                    key={x.id}
-                    leading={person ? <Avatar person={person} size={FACE} /> : <PersonMark icon="person-outline" />}
-                    title={travellerName(travellerLabel(x, uid, owner))}
-                    selected={travellerId === x.id}
-                    onPress={() => setTravellerId(x.id)}
-                  />
-                );
-              })}
-              <ChoiceRow
-                leading={<PersonMark icon="people-outline" />}
-                title={t('documents.everyone')}
-                subtitle={t('addDoc.everyoneSub')}
-                selected={travellerId === null}
-                onPress={() => setTravellerId(null)}
-                last={!!owner}
-              />
-              {!owner && (
-                <ChoiceRow
-                  leading={<PersonMark icon="person-add-outline" />}
-                  title={t('addDoc.someoneElse')}
-                  subtitle={t('addDoc.someoneElseSub')}
-                  selected={false}
-                  onPress={addTraveller}
-                  last
-                />
-              )}
-            </Card>
-          </>
-        )}
-
         {missing && <Text style={styles.missing}>{missing}</Text>}
       </FormScrollView>
     </>
   );
 }
 
-/** As wide as the faces above it, so the names stay in one line. */
-function PersonMark({ icon }: { icon: keyof typeof Ionicons.glyphMap }) {
-  return (
-    <View style={styles.mark}>
-      <Ionicons name={icon} size={20} color={Colors.textSecondary} />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  mark: { width: FACE, alignItems: 'center' },
   missing: { ...Typography.bodySmall, color: Colors.textSecondary, textAlign: 'center' },
 });

@@ -6,11 +6,12 @@ import { MissingRoute } from '../../../../components/MissingRoute';
 import { Card, SectionLabel } from '../../../../components/visaForm';
 import { TextArea } from '../../../../components/accommodationForm';
 import { CityTips } from '../../../../components/MarkdownTips';
-import { StopSummary } from '../../../../components/StopSummary';
+import { FormHead } from '../../../../components/FormHead';
 import { TransportPicker } from '../../../../components/TransportPicker';
 import { insertJourneyLeg, updateJourneyLeg, parseDate, type TransportType } from '../../../../lib/database';
 import { cityCoords } from '../../../../lib/geocoding';
 import { getCountryCode } from '../../../../utils/geography';
+import { countDays, formatDayRange } from '../../../../lib/days';
 import { errorText } from '../../../../lib/i18n/errorText';
 import { showToast } from '../../../../lib/toast';
 import { track } from '../../../../lib/analytics';
@@ -95,7 +96,12 @@ export default function AddStopDetailsScreen() {
         keyboardDismissMode="on-drag"
       >
         {/* Recap of the steps before */}
-        <StopSummary city={city} country={country} start={startDate} end={endDate} />
+        <FormHead
+          code={getCountryCode(country)}
+          title={city}
+          sub={formatDayRange(startDate, endDate)}
+          pill={t('comp.daysShort', { n: countDays(startDate, endDate) })}
+        />
 
         <SectionLabel>{t('addStop.gettingThere')}</SectionLabel>
         <TransportPicker value={transport} onChange={setTransport} />

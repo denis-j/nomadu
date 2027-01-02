@@ -1,21 +1,18 @@
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Stack, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import RNMapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import * as Haptics from 'expo-haptics';
 import { getTripsByCity, parseDate, Trip } from '../../lib/database';
 import { MissingRoute } from '../../components/MissingRoute';
 import { useTranslation } from '../../contexts/LanguageContext';
 import { Flag } from '../../components/Flag';
+import { SheetMap, SheetPage } from '../../components/SheetPage';
+import { StatRow, StatTile } from '../../components/StatTile';
+import { SectionLabel } from '../../components/visaForm';
 import { Colors } from '../../constants/colors';
-import { Typography, FontSize } from '../../constants/typography';
+import { Typography } from '../../constants/typography';
 import { mapState } from '../../lib/mapState';
 import { appLocale } from '../../lib/i18n/locale';
-
-const hasGlass = isLiquidGlassAvailable();
-const Glass = hasGlass ? GlassView : View;
-const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
 export default function CityDetailScreen() {
   const { t, countryName } = useTranslation();
@@ -60,6 +57,7 @@ export default function CityDetailScreen() {
   if (loading) {
     return (
       <View style={styles.loading}>
+        <Stack.Screen options={{ title: t('cityScreen.city') }} />
         <Text style={styles.loadingText}>{t('common.loading')}</Text>
       </View>
     );
@@ -83,107 +81,62 @@ export default function CityDetailScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: false }} />
-      <ScrollView contentContainerStyle={styles.content}>
-        {/* Hero Map */}
-        {coordTrip?.latitude && coordTrip?.longitude && (
-          <View style={styles.mapContainer}>
-            <RNMapView
-              style={styles.map}
-              provider={PROVIDER_DEFAULT}
-              initialRegion={{
-                latitude: coordTrip.latitude,
-                longitude: coordTrip.longitude,
-                latitudeDelta: 0.4,
-                longitudeDelta: 0.4,
-              }}
-              scrollEnabled={false}
-              zoomEnabled={false}
-              pitchEnabled={false}
-              rotateEnabled={false}
-            >
-              <Marker
-                coordinate={{
-                  latitude: coordTrip.latitude,
-                  longitude: coordTrip.longitude,
-                }}
-              />
-            </RNMapView>
-            <Glass
-              {...glassProps}
-              style={[styles.mapOverlay, !hasGlass && styles.mapOverlayFallback]}
-            >
-              <Flag code={countryCode} size={28} />
-            </Glass>
-          </View>
-        )}
-
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.city}>{city}</Text>
-          <Text style={styles.country}>{countryName(country)}</Text>
-        </View>
-
+      <SheetPage
+        kind={t('cityScreen.city')}
+        hero={coordTrip?.latitude && coordTrip?.longitude ? <SheetMap latitude={coordTrip.latitude} longitude={coordTrip.longitude} /> : null}
+        plate={<Flag code={countryCode} size={28} />}
+        title={city}
+        sub={countryName(country)}
+      >
         {/* Stats */}
-        <View style={styles.statsRow}>
-          <Glass {...glassProps} style={[styles.statCard, !hasGlass && styles.statCardFallback]}>
-            <Text style={styles.statLabel}>{t('cityScreen.visits')}</Text>
-            <Text style={styles.statValue}>{totalVisits}</Text>
-          </Glass>
-          <Glass {...glassProps} style={[styles.statCard, !hasGlass && styles.statCardFallback]}>
-            <Text style={styles.statLabel}>{t('cityScreen.totalDays')}</Text>
-            <Text style={styles.statValue}>{totalDays}</Text>
-          </Glass>
-        </View>
+        <StatRow>
+          <StatTile label={t('cityScreen.visits')} value={`${totalVisits}`} />
+          <StatTile label={t('cityScreen.totalDays')} value={`${totalDays}`} />
+        </StatRow>
 
         {/* Timeline */}
-        <View style={styles.timelineSection}>
-          <Text style={styles.timelineTitle}>{t('cityScreen.visitHistory')}</Text>
-          <View style={styles.timeline}>
-            <View style={styles.timelineLine} />
-            {trips.map((trip, index) => {
-              const isActive = !trip.end_date;
-              const dateRange = trip.end_date
-                ? `${formatDate(trip.start_date)} – ${formatDate(trip.end_date)}`
-                : `${formatDate(trip.start_date)} – ${t('cityScreen.present')}`;
+        <SectionLabel>{t('cityScreen.visitHistory')}</SectionLabel>
+        <View style={styles.timeline}>
+          <View style={styles.timelineLine} />
+          {trips.map((trip, index) => {
+            const isActive = !trip.end_date;
+            const dateRange = trip.end_date
+              ? `${formatDate(trip.start_date)} – ${formatDate(trip.end_date)}`
+              : `${formatDate(trip.start_date)} – ${t('cityScreen.present')}`;
 
-              return (
-                <TouchableOpacity
-                  key={trip.id}
-                  style={styles.timelineItem}
-                  activeOpacity={0.7}
-                  onPress={() => {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                    router.push(`/trip/${trip.id}`);
-                  }}
-                >
-                  <View style={styles.timelineDotCol}>
-                    <View style={[styles.timelineDot, isActive && styles.timelineDotActive]} />
-                  </View>
-                  <Glass
-                    {...glassProps}
-                    style={[styles.timelineCard, !hasGlass && styles.timelineCardFallback]}
-                  >
-                    <View style={styles.timelineCardTop}>
-                      <Text style={styles.visitNumber}>{t('cityScreen.visitN', { n: index + 1 })}</Text>
-                      <View style={styles.daysBadge}>
-                        <Text style={styles.daysText}>{t('comp.daysShort', { n: trip.days })}</Text>
-                      </View>
+            return (
+              <TouchableOpacity
+                key={trip.id}
+                style={styles.timelineItem}
+                activeOpacity={0.7}
+                onPress={() => {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  router.push(`/trip/${trip.id}`);
+                }}
+              >
+                <View style={styles.timelineDotCol}>
+                  <View style={[styles.timelineDot, isActive && styles.timelineDotActive]} />
+                </View>
+                <View style={styles.timelineCard}>
+                  <View style={styles.timelineCardTop}>
+                    <Text style={styles.visitNumber}>{t('cityScreen.visitN', { n: index + 1 })}</Text>
+                    <View style={styles.daysBadge}>
+                      <Text style={styles.daysText}>{t('comp.daysShort', { n: trip.days })}</Text>
                     </View>
-                    <Text style={styles.dateRange}>{dateRange}</Text>
-                    {isActive && (
-                      <View style={styles.activeBadge}>
-                        <View style={styles.activeDot} />
-                        <Text style={styles.activeText}>{t('cityScreen.currentlyHere')}</Text>
-                      </View>
-                    )}
-                  </Glass>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
+                  </View>
+                  <Text style={styles.dateRange}>{dateRange}</Text>
+                  {isActive && (
+                    <View style={styles.activeBadge}>
+                      <View style={styles.activeDot} />
+                      <Text style={styles.activeText}>{t('cityScreen.currentlyHere')}</Text>
+                    </View>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
         </View>
-      </ScrollView>
+      </SheetPage>
     </>
   );
 }
@@ -202,86 +155,7 @@ const styles = StyleSheet.create({
     fontWeight: '400',
     color: Colors.textSecondary,
   },
-  content: {
-    paddingBottom: 60,
-  },
-  // ─── Map ───
-  mapContainer: {
-    height: 220,
-    borderRadius: 20,
-    overflow: 'hidden',
-    marginHorizontal: 16,
-    marginTop: 24,
-    borderCurve: 'continuous',
-  },
-  map: {
-    flex: 1,
-  },
-  mapOverlay: {
-    position: 'absolute',
-    // Top, not bottom: Apple's logo on the map must stay visible.
-    top: 12,
-    left: 16,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    overflow: 'hidden',
-  },
-  mapOverlayFallback: {
-    backgroundColor: 'rgba(255,255,255,0.9)',
-  },
-  // ─── Header ───
-  header: {
-    alignItems: 'center',
-    paddingTop: 20,
-    paddingBottom: 4,
-    gap: 2,
-  },
-  city: {
-    ...Typography.displayMedium,
-    fontSize: FontSize.title1,
-    fontWeight: '700',
-  },
-  country: {
-    ...Typography.titleSmall,
-    fontWeight: '400',
-    color: Colors.textSecondary,
-    marginTop: 2,
-  },
-  // ─── Stats ───
-  statsRow: {
-    flexDirection: 'row',
-    marginHorizontal: 16,
-    marginTop: 20,
-    gap: 10,
-  },
-  statCard: {
-    flex: 1,
-    borderRadius: 14,
-    padding: 14,
-    gap: 4,
-    overflow: 'hidden',
-  },
-  statCardFallback: {
-    backgroundColor: Colors.surface,
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  statLabel: {
-    fontSize: FontSize.caption2,
-    fontWeight: '600',
-    color: Colors.textTertiary,
-  },
-  statValue: {
-    ...Typography.displayMedium,
-    fontVariant: ['tabular-nums'],
-  },
   // ─── Timeline ───
-  timelineSection: {
-    marginTop: 24,
-    paddingHorizontal: 16,
-  },
-  timelineTitle: { ...Typography.sectionLabel, marginBottom: 16 },
   timeline: {
     position: 'relative',
   },
@@ -322,11 +196,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     padding: 14,
     marginBottom: 8,
-    overflow: 'hidden',
-  },
-  timelineCardFallback: {
     backgroundColor: Colors.surface,
-    borderWidth: 1,
+    borderWidth: StyleSheet.hairlineWidth,
     borderColor: Colors.border,
   },
   timelineCardTop: {

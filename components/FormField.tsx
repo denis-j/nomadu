@@ -10,10 +10,15 @@ const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
 
 /**
  * The one way to type something into this app, as on the sign-in screen: a
- * glass card, a row per field, the placeholder naming the field. Do not put a
+ * white card, a row per field, the placeholder naming the field. Do not put a
  * TextInput anywhere else; see "UI rules" in AGENTS.md.
+ *
+ * White and not glass, which takes its colour from around it: the same card was
+ * grey in a low sheet, white in a full one and green next to a map. `glass` is
+ * for a card over a picture: signing in, and the field on a trip's page.
  */
-export function FormCard({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function FormCard({ children, style, glass }: { children: ReactNode; style?: StyleProp<ViewStyle>; glass?: boolean }) {
+  if (!glass) return <View style={[styles.card, styles.cardSolid, style]}>{children}</View>;
   return <Glass {...glassProps} style={[styles.card, !hasGlass && styles.cardFallback, style]}>{children}</Glass>;
 }
 
@@ -66,10 +71,17 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.85)',
     borderColor: Colors.border,
   },
+  cardSolid: {
+    backgroundColor: Colors.surface,
+    borderColor: Colors.border,
+  },
   separator: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: 'rgba(0, 0, 0, 0.08)',
     marginHorizontal: -20,
+    // iOS draws a low sheet at about 96 %, where a line of exactly one pixel
+    // can fall between two and is gone.
+    transform: [{ scaleY: 1.1 }],
   },
   row: {
     flexDirection: 'row',

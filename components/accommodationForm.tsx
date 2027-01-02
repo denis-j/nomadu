@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, type KeyboardTypeOptions } from 'react-native';
-import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
-import { Dropdown } from './Dropdown';
+import { Dropdown, MenuMark } from './Dropdown';
 import { FormField, FormSeparator } from './FormField';
 import { currencyChoices, promptCurrency } from '../lib/currencies';
 import { useTranslation } from '../contexts/LanguageContext';
@@ -172,7 +171,7 @@ export function MoneyRow({
             >
               <View style={s.currencyPick}>
                 <Text style={[s.currencyText, !shown && s.currencyEmpty]}>{shown || suggested || 'EUR'}</Text>
-                <Ionicons name="chevron-down" size={12} color={Colors.textTertiary} />
+                <MenuMark />
               </View>
             </Dropdown>
         }

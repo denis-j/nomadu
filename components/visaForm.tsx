@@ -1,13 +1,14 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Calendar, type DateData } from './Calendar';
+import { Calendar, type CalendarProps, type DateData } from './Calendar';
 import * as Haptics from 'expo-haptics';
+import { Dropdown, MenuMark, type DropdownOption } from './Dropdown';
 import { Flag } from './Flag';
-import { FormCard, FormField } from './FormField';
+import { FormCard, FormField, FormSeparator } from './FormField';
 import { GlassPill } from './GlassPill';
-import { Colors, systemColor } from '../constants/colors';
-import { Typography, FontSize } from '../constants/typography';
+import { Colors } from '../constants/colors';
+import { Typography } from '../constants/typography';
 import { NO_EXPIRY, hasNoExpiry, type EntriesAllowed } from '../lib/userVisas';
 import { formatDay } from '../lib/days';
 import { useTranslation } from '../contexts/LanguageContext';
@@ -38,16 +39,6 @@ export const addMonths = (ymd: string, months: number): string => {
 /** "Sep 6, 2026". The raw YYYY-MM-DD was accurate and unreadable. */
 const formatHuman = formatDay;
 
-// ─── Content ────────────────────────────────────────────────────────────────
-
-/**
- * The badge in the summary row.
- *
- * "Valid" matters: next to "max 30d/stay" a bare "1 year" reads as a
- * contradiction, when the two answer different questions.
- */
-
-
 // ─── Stay rules, in sentences ───────────────────────────────────────────────
 
 /**
@@ -75,14 +66,6 @@ export function stayEquals(a: StayChoice, b: StayChoice): boolean {
     return a.days === b.days && a.window === b.window;
   }
   return true;
-}
-
-/** The stay rule as the visa card will label it. */
-export function stayRuleLabel(name: string, choice: StayChoice, t: TFunc): string {
-  const base = name.trim() || t('visaForm.visa');
-  if (choice.kind === 'per_stay') return t('visaForm.maxPerStay', { base, days: choice.days });
-  if (choice.kind === 'rolling') return `${base} · ${choice.days}/${choice.window}`;
-  return base;
 }
 
 // ─── Building blocks ────────────────────────────────────────────────────────
@@ -135,7 +118,7 @@ export function ChoiceRow({
           accessibilityElementsHidden
         />
       </Pressable>
-      {!last && <View style={s.separator} />}
+      {!last && <FormSeparator />}
     </>
   );
 }
@@ -176,44 +159,89 @@ export function SwitchRow({
           }}
         />
       </View>
-      {!last && <View style={s.separator} />}
+      {!last && <FormSeparator />}
     </>
   );
 }
 
 export const Card = FormCard;
 
+/** The one day that is chosen, as the calendar marks it. */
+export const dayMark = (day: string) => ({ markedDates: { [day]: { selected: true, selectedColor: Colors.text } } });
 
-/** Identity strip: which visa is being built, and how long it runs. */
-export function VisaSummary({
-  country,
-  ruleSummary,
-  span,
-}: {
-  country: { name: string; code: string } | null;
-  ruleSummary: string;
-  span: string;
+/**
+ * A date inside a Card: the row says which, a tap opens the calendar under it.
+ * Without `onToggle` it only says it, for one that follows from something else.
+ */
+export function DateRow({ label, value, open, onToggle, calendar, last }: {
+  label: string;
+  value: string;
+  open?: boolean;
+  onToggle?: () => void;
+  calendar?: CalendarProps;
+  last?: boolean;
 }) {
-  const { t, countryName } = useTranslation();
   return (
-    <View style={s.summaryRow}>
-      <View style={s.summaryLeft}>
-        {country ? (
-          <Flag code={country.code} size={26} />
-        ) : (
-          <View style={s.summaryFlagEmpty}>
-            <Ionicons name="document-text-outline" size={15} color={Colors.textTertiary} />
-          </View>
-        )}
-        <View style={s.summaryText}>
-          <Text style={s.summaryTitle} numberOfLines={1}>{country ? countryName(country.name) : t('visaForm.newVisa')}</Text>
-          <Text style={s.summarySub} numberOfLines={1}>{ruleSummary}</Text>
+    <>
+      <Pressable
+        style={s.inputRowSplit}
+        onPress={() => { Haptics.selectionAsync(); onToggle?.(); }}
+        disabled={!onToggle}
+        accessibilityRole={onToggle ? 'button' : 'text'}
+        accessibilityState={onToggle && { expanded: !!open }}
+      >
+        <Text style={s.inputRowLabel}>{label}</Text>
+        <View style={s.disclosureRight}>
+          <Text style={[s.dateValue, !onToggle && s.dateFixed]}>{value}</Text>
+          {onToggle && <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={14} color={Colors.textTertiary} />}
         </View>
-      </View>
-      <View style={s.daysBubble}>
-        <Text style={s.daysText}>{span}</Text>
-      </View>
-    </View>
+      </Pressable>
+      {open && (
+        <>
+          <FormSeparator />
+          <View style={s.calendarInline}>
+            <Calendar {...calendar} />
+          </View>
+        </>
+      )}
+      {!last && <FormSeparator />}
+    </>
+  );
+}
+
+/**
+ * One out of a short list inside a Card (the stop, the person, how long): the
+ * row says which, a tap opens the system's menu. Where the choices need a
+ * sentence each, or several can be picked, they stand below each other as
+ * `ChoiceRow`s instead.
+ */
+export function PickRow({ label, value, leading, options, selected, onPick, last }: {
+  label: string;
+  /** What is chosen; without one the row asks for it. */
+  value?: string | null;
+  /** The flag or the face that goes with it. */
+  leading?: ReactNode;
+  options: DropdownOption[];
+  selected?: string | null;
+  onPick: (id: string) => void;
+  last?: boolean;
+}) {
+  const { t } = useTranslation();
+  const shown = value ?? t('visaForm.choose');
+  return (
+    <>
+      <Dropdown right options={options} value={selected} onPick={onPick} style={s.pickRow}>
+        <View style={s.inputRowSplit} accessible accessibilityRole="button" accessibilityLabel={`${label}, ${shown}`}>
+          <Text style={s.inputRowLabel}>{label}</Text>
+          <View style={s.disclosureRight}>
+            {value ? leading : null}
+            <Text style={[s.dateValue, s.pickValue, !value && s.disclosurePlaceholder]} numberOfLines={1}>{shown}</Text>
+            <MenuMark />
+          </View>
+        </View>
+      </Dropdown>
+      {!last && <FormSeparator />}
+    </>
   );
 }
 
@@ -256,7 +284,7 @@ export function IdentityFields({
             <Ionicons name="chevron-forward" size={16} color={Colors.textTertiary} />
           </View>
         </Pressable>
-        <View style={s.separator} />
+        <FormSeparator />
         <FormField
           ref={labelRef}
           placeholder={t('visaForm.visaTypePlaceholder')}
@@ -440,22 +468,14 @@ export function expiryBadge(validTo: string, t: TFunc): string {
   return hasNoExpiry(validTo) ? t('visaForm.noExpiry') : t('visaForm.until', { date: formatHuman(validTo) });
 }
 
-const VALIDITY_PRESETS: { label: string; months: number }[] = [
-  { label: '3 months', months: 3 },
-  { label: '6 months', months: 6 },
-  { label: '1 year', months: 12 },
-  { label: '2 years', months: 24 },
-];
+const VALIDITY_MONTHS = { 3: 'months3', 6: 'months6', 12: 'year1', 24: 'years2' } as const;
 
 /**
- * When the visa was issued and how long it runs.
+ * From when a visa is valid, for how long, and so until when: three rows.
  *
- * This used to be two date rows, six chips and a three-line paragraph
- * explaining that "1 year" and "30 days per stay" are not in conflict. Needing
- * a paragraph is the tell: people describe a visa by its length ("a one-year
- * DTV"), so the length is the choice and the expiry date is what falls out.
- * The date shows up in the summary badge, where it answers the question
- * instead of arguing with it.
+ * People describe a visa by its length ("a one-year DTV"), so the length is
+ * the choice and the last day is what falls out. Where a last day is printed
+ * on it, that row is set instead.
  */
 export function ValidityPicker({
   validFrom,
@@ -469,128 +489,70 @@ export function ValidityPicker({
   setValidTo: (v: string) => void;
 }) {
   const { t } = useTranslation();
-  const validityLabel = (months: number) => months === 3 ? t('visaForm.months3') : months === 6 ? t('visaForm.months6') : months === 12 ? t('visaForm.year1') : t('visaForm.years2');
   const noExpiry = hasNoExpiry(validTo);
-  const matchedPreset = VALIDITY_PRESETS.find((p) => validTo === addMonths(validFrom, p.months));
-  const isCustomDate = !noExpiry && !matchedPreset;
-
+  const months = Object.keys(VALIDITY_MONTHS).map(Number).find((m) => validTo === addMonths(validFrom, m));
+  const length = noExpiry ? 'none' : months ? String(months) : 'date';
   const [picking, setPicking] = useState<'from' | 'to' | null>(null);
+  const toggle = (which: 'from' | 'to') => () => setPicking((open) => (open === which ? null : which));
 
-  const openCalendar = (which: 'from' | 'to') => {
-    Haptics.selectionAsync();
-    setPicking((current) => (current === which ? null : which));
+  const lengths: DropdownOption[] = [
+    ...Object.entries(VALIDITY_MONTHS).map(([id, key]) => ({ id, label: t(`visaForm.${key}`) })),
+    { id: 'none', label: t('visaForm.noExpiryDate') },
+    { id: 'date', label: t('visaForm.untilSpecific') },
+  ];
+  const pickLength = (id: string) => {
+    setPicking(id === 'date' ? 'to' : null);
+    if (id === 'none') setValidTo(NO_EXPIRY);
+    else if (id !== 'date') setValidTo(addMonths(validFrom, Number(id)));
+    else if (noExpiry) setValidTo(addMonths(validFrom, 12));
   };
-
-  const handleDayPress = (day: DateData) => {
+  const pickFrom = ({ dateString }: DateData) => {
     Haptics.selectionAsync();
-    if (picking === 'from') {
-      setValidFrom(day.dateString);
-      if (!noExpiry && day.dateString > validTo) setValidTo(day.dateString);
-      setPicking(null);
-    } else {
-      if (day.dateString < validFrom) setValidFrom(day.dateString);
-      setValidTo(day.dateString);
-    }
+    setValidFrom(dateString);
+    // A year stays a year; a last day that was set stays that day.
+    if (months) setValidTo(addMonths(dateString, months));
+    else if (dateString > validTo) setValidTo(dateString);
+    setPicking(null);
   };
-
-  const marked: Record<string, any> = {};
-  const selected = picking === 'from' ? validFrom : validTo;
-  if (picking && !(picking === 'to' && noExpiry)) {
-    marked[selected] = { selected: true, selectedColor: Colors.text };
-  }
+  const pickTo = ({ dateString }: DateData) => {
+    Haptics.selectionAsync();
+    setValidTo(dateString);
+    setPicking(null);
+  };
 
   return (
     <>
-      <SectionLabel>{t('visaForm.issued')}</SectionLabel>
+      <SectionLabel>{t('visaForm.validity')}</SectionLabel>
       <Card>
-        <Pressable
-          style={[s.inputRowSplit, picking === 'from' && s.dateRowActive]}
-          onPress={() => openCalendar('from')}
-        >
-          <Text style={s.inputRowLabel}>{t('visaForm.issuedOn')}</Text>
-          <View style={s.disclosureRight}>
-            <Text style={s.dateValue}>{formatHuman(validFrom)}</Text>
-            <Ionicons
-              name={picking === 'from' ? 'chevron-up' : 'chevron-down'}
-              size={14}
-              color={Colors.textTertiary}
-            />
-          </View>
-        </Pressable>
-        {picking === 'from' && (
-          <>
-            <View style={s.separator} />
-            <View style={s.calendarInline}>
-              <Calendar
-                current={validFrom}
-                markedDates={marked}
-                onDayPress={handleDayPress}
-                theme={CALENDAR_THEME}
-              />
-            </View>
-          </>
-        )}
-      </Card>
-
-      <SectionLabel>{t('visaForm.validFor')}</SectionLabel>
-      <Card>
-        {VALIDITY_PRESETS.map((preset) => (
-          <ChoiceRow
-            key={preset.label}
-            title={validityLabel(preset.months)}
-            selected={matchedPreset?.label === preset.label}
-            onPress={() => {
-              setPicking(null);
-              setValidTo(addMonths(validFrom, preset.months));
-            }}
+        <DateRow
+          label={t('visaForm.issuedOn')}
+          value={formatHuman(validFrom)}
+          open={picking === 'from'}
+          onToggle={toggle('from')}
+          calendar={{ current: validFrom, onDayPress: pickFrom, ...dayMark(validFrom) }}
+        />
+        <PickRow
+          label={t('visaForm.validFor')}
+          value={lengths.find((l) => l.id === length)?.label}
+          options={lengths}
+          selected={length}
+          onPick={pickLength}
+          last={noExpiry}
+        />
+        {!noExpiry && (
+          <DateRow
+            label={t('visaForm.validTo')}
+            value={formatHuman(validTo)}
+            open={picking === 'to'}
+            onToggle={toggle('to')}
+            calendar={{ current: validTo, minDate: validFrom, onDayPress: pickTo, ...dayMark(validTo) }}
+            last
           />
-        ))}
-        <ChoiceRow
-          title={t('visaForm.noExpiryDate')}
-          selected={noExpiry}
-          onPress={() => {
-            setPicking(null);
-            setValidTo(NO_EXPIRY);
-          }}
-        />
-        <ChoiceRow
-          title={t('visaForm.untilSpecific')}
-          subtitle={isCustomDate ? formatHuman(validTo) : undefined}
-          selected={isCustomDate}
-          onPress={() => {
-            if (noExpiry) setValidTo(addMonths(validFrom, 12));
-            setPicking('to');
-          }}
-          last
-        />
-        {picking === 'to' && (
-          <>
-            <View style={s.separator} />
-            <View style={s.calendarInline}>
-              <Calendar
-                current={noExpiry ? validFrom : validTo}
-                markedDates={marked}
-                onDayPress={handleDayPress}
-                theme={CALENDAR_THEME}
-              />
-            </View>
-          </>
         )}
       </Card>
     </>
   );
 }
-
-const CALENDAR_THEME = {
-  calendarBackground: 'transparent',
-  todayTextColor: Colors.text,
-  arrowColor: Colors.text,
-  textDayFontSize: 15,
-  textMonthFontSize: 16,
-  textMonthFontWeight: '600' as const,
-  textDayHeaderFontSize: 12,
-  textDayHeaderFontWeight: '600' as const,
-};
 
 export function EntriesFields({
   entries,
@@ -653,40 +615,6 @@ export const visaFormStyles = StyleSheet.create({
 });
 
 const s = StyleSheet.create({
-  summaryRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingVertical: 2,
-  },
-  summaryLeft: { flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 },
-  summaryFlagEmpty: {
-    width: 26,
-    height: 20,
-    borderRadius: 4,
-    borderCurve: 'continuous',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Colors.surfaceSecondary,
-  },
-  summaryText: { flex: 1, gap: 1 },
-  summaryTitle: { ...Typography.titleSmall, fontWeight: '600' },
-  summarySub: { ...Typography.bodySmall, color: Colors.textSecondary },
-  daysBubble: {
-    backgroundColor: systemColor('systemGray5'),
-    borderRadius: 20,
-    borderCurve: 'continuous',
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  daysText: {
-    fontSize: FontSize.footnote,
-    fontWeight: '700',
-    color: systemColor('label'),
-    fontVariant: ['tabular-nums'],
-  },
-
   sectionTitle: { ...Typography.sectionLabel, marginTop: 6 },
   hint: {
     ...Typography.bodySmall,
@@ -695,11 +623,6 @@ const s = StyleSheet.create({
     marginTop: -4,
   },
 
-  separator: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: 'rgba(0, 0, 0, 0.08)',
-    marginHorizontal: -20,
-  },
   inputRowSplit: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -709,12 +632,10 @@ const s = StyleSheet.create({
   },
   inputRowLabel: { ...Typography.titleSmall, fontWeight: '500' },
 
-  dateRowActive: {
-    backgroundColor: 'rgba(0,0,0,0.04)',
-    marginHorizontal: -20,
-    paddingHorizontal: 20,
-  },
   dateValue: { ...Typography.titleSmall, fontWeight: '500', fontVariant: ['tabular-nums'] },
+  dateFixed: { color: Colors.textSecondary },
+  pickRow: { alignSelf: 'stretch' },
+  pickValue: { flexShrink: 1 },
   calendarInline: { marginHorizontal: -12, paddingVertical: 4 },
 
   caption: {

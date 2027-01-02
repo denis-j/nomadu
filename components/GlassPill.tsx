@@ -16,14 +16,15 @@ interface GlassPillProps {
 /**
  * Single Liquid-Glass pill used in horizontal/wrap-row segmented controls.
  * Active state fills with `activeTint`. On older iOS, falls back to a flat
- * surface pill. Same DNA as the YearPicker pills on the Tracking screen.
+ * surface pill. White while off, like the cards: untinted glass takes its colour
+ * from around it and was grey in a low sheet. Same DNA as the YearPicker pills on the Tracking screen.
  */
 export function GlassPill({ active, onPress, children, activeTint = Colors.text }: GlassPillProps) {
   if (hasGlass) {
     return (
       <GlassView
         glassEffectStyle="regular"
-        tintColor={active ? activeTint : undefined}
+        tintColor={active ? activeTint : Colors.surface}
         isInteractive
         style={styles.glass}
       >

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -6,12 +6,12 @@ import { Image } from 'expo-image';
 import * as Haptics from 'expo-haptics';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { FormScrollView } from '../../../components/FormScrollView';
-import { SOURCE_MARK, categoryIcon } from '../../../components/activities/visuals';
+import { categoryIcon } from '../../../components/activities/visuals';
 import { MoneyRow, TextArea, TextRow, amountText, parseAmount, parseLink } from '../../../components/accommodationForm';
-import { Flag } from '../../../components/Flag';
 import { FormField } from '../../../components/FormField';
 import { MissingRoute } from '../../../components/MissingRoute';
 import { PillRow } from '../../../components/PillRow';
+import { StopRow } from '../../../components/StopPick';
 import { Card, ChoiceRow, Hint, SectionLabel, visaFormStyles } from '../../../components/visaForm';
 import { Colors } from '../../../constants/colors';
 import { Typography } from '../../../constants/typography';
@@ -20,7 +20,6 @@ import { ACTIVITY_CATEGORIES, firstUrl, normalizeActivity, sameFind, type Activi
 import { importActivityLink, type ImportedActivity, type LinkImport } from '../../../lib/ai';
 import { currencyForCountry } from '../../../lib/currencies';
 import { getJourneyWithLegs, type JourneyLeg } from '../../../lib/database';
-import { formatDayRange } from '../../../lib/days';
 import { showToast } from '../../../lib/toast';
 import { track } from '../../../lib/analytics';
 import { useTranslation } from '../../../contexts/LanguageContext';
@@ -49,7 +48,7 @@ const Clipboard = requireOptionalNativeModule('ExpoClipboard')
 const PasteButton = Clipboard?.isPasteButtonAvailable ? Clipboard.ClipboardPasteButton : null;
 
 /**
- * Adding to the things to do, as the other forms of a trip: glass cards
+ * Adding to the things to do, as the other forms of a trip: cards
  * whose fields name themselves, a grey label only over a choice, a
  * checkmark to save. From a post (paste the link, see the places found in
  * it, keep the ones you want) or by hand (a name, the kind, the stop, where
@@ -76,43 +75,6 @@ export default function ActivityAddSheet() {
   return params.mode === 'manual' || existing
     ? <ManualForm journeySyncId={params.journeySyncId} legs={legs} defaultStop={defaultStop} existing={existing} />
     : <LinkAdd journeySyncId={params.journeySyncId} legs={legs} defaultStop={defaultStop} />;
-}
-
-// ─── Which stop ──────────────────────────────────────────────────────────────
-
-const FLAG = 18;
-
-/** As wide as the flags above it, so the names stay in one line. */
-function StopMark({ icon }: { icon: keyof typeof Ionicons.glyphMap }) {
-  return (
-    <View style={styles.stopMark}>
-      <Ionicons name={icon} size={18} color={Colors.textSecondary} />
-    </View>
-  );
-}
-
-/** The stops as choice rows with their flags, "no stop" last. `children` is a choice before them. */
-function StopChoices({ legs, value, onPick, children }: { legs: JourneyLeg[]; value: string | null; onPick: (id: string | null) => void; children?: ReactNode }) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <SectionLabel>{t('activities.stop')}</SectionLabel>
-      <Card>
-        {children}
-        {legs.filter((l) => l.sync_id).map((l) => (
-          <ChoiceRow
-            key={l.sync_id}
-            leading={<Flag code={l.country_code} size={FLAG} />}
-            title={l.city}
-            subtitle={formatDayRange(l.start_date, l.end_date)}
-            selected={value === l.sync_id}
-            onPress={() => onPick(l.sync_id!)}
-          />
-        ))}
-        <ChoiceRow leading={<StopMark icon="pin-outline" />} title={t('activities.notPlaced')} selected={value === null} onPress={() => onPick(null)} last />
-      </Card>
-    </>
-  );
 }
 
 // ─── By hand, and editing ────────────────────────────────────────────────────
@@ -195,9 +157,8 @@ function ManualForm({ journeySyncId, legs, defaultStop, existing }: { journeySyn
           }))}
         />
 
-        {legs.length > 1 && <StopChoices legs={legs} value={stop} onPick={setStop} />}
-
         <Card>
+          {legs.length > 1 && <StopRow legs={legs} stopId={stop} onPick={setStop} />}
           <TextRow label={t('activities.place')} value={place} onCommit={setPlace} live autoCapitalize="words" />
           <TextRow label={t('plans.address')} value={address} onCommit={setAddress} live />
           <TextRow label={t('activities.website')} value={url} onCommit={setUrl} live keyboardType="url" autoCapitalize="none" />
@@ -410,17 +371,18 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
             )}
 
             {legs.length > 0 && (
-              <StopChoices legs={legs} value={placement} onPick={setPlacement}>
-                {!keepPost && picks.some((p) => p.item.stop_id) && (
-                  <ChoiceRow
-                    leading={<StopMark icon={SOURCE_MARK[result.source]?.icon ?? 'link'} />}
-                    title={t('activities.wherePostSays')}
-                    subtitle={guessLine}
-                    selected={placement === 'guess'}
-                    onPress={() => setPlacement('guess')}
+              <>
+                <Card>
+                  <StopRow
+                    legs={legs}
+                    stopId={placement}
+                    onPick={setPlacement}
+                    before={!keepPost && picks.some((p) => p.item.stop_id) ? { id: 'guess', label: t('activities.wherePostSays'), subtitle: guessLine } : undefined}
+                    last
                   />
-                )}
-              </StopChoices>
+                </Card>
+                {placement === 'guess' && <Hint>{guessLine}</Hint>}
+              </>
             )}
 
             <View style={styles.footer}>
@@ -436,9 +398,6 @@ function LinkAdd({ journeySyncId, legs, defaultStop }: { journeySyncId: string; 
 }
 
 const styles = StyleSheet.create({
-  // A flag is 1.6 times as wide as it is high.
-  stopMark: { width: FLAG * 1.6, alignItems: 'center' },
-
   // The link step alone: no room kept for a tab bar the half sheet never meets.
   linkContent: { padding: 20, gap: 14, paddingBottom: 28 },
   // The system control needs room for its icon and word; squeezed, it draws a blank.

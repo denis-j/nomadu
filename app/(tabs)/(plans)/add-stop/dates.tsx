@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet } from 'react-native';
+import { useState } from 'react';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Calendar, type DateData } from '../../../../components/Calendar';
-import * as Haptics from 'expo-haptics';
-import { StopSummary } from '../../../../components/StopSummary';
-import { parseDate } from '../../../../lib/database';
+import { DateRange } from '../../../../components/DateRange';
+import { FormHead } from '../../../../components/FormHead';
+import { FormScrollView } from '../../../../components/FormScrollView';
+import { HeaderAction } from '../../../../components/HeaderAction';
+import { Card, Hint, visaFormStyles } from '../../../../components/visaForm';
 import { useTranslation } from '../../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
-import { HeaderAction } from '../../../../components/HeaderAction';
+import { parseDate } from '../../../../lib/database';
+import { addDays, countDays, toYmd } from '../../../../lib/days';
+import { getCountryCode } from '../../../../utils/geography';
 
 type Params = {
   journeyId: string;
@@ -22,94 +24,20 @@ type Params = {
   lockStart?: string;
 };
 
-const fmt = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-const RANGE_COLOR = '#000000';
-const RANGE_BG = 'rgba(0,0,0,0.08)';
-
 export default function AddStopDatesScreen() {
-  const { t } = useTranslation();
+  const { t, countryName } = useTranslation();
   const router = useRouter();
   const params = useLocalSearchParams<Params>();
   const { country, city } = params;
   const isEditing = !!params.legId;
 
-  const today = new Date();
-  const defaultEnd = new Date();
-  defaultEnd.setDate(defaultEnd.getDate() + 7);
-
-  const initialStart = params.start ? parseDate(params.start) : today;
-  const initialEnd = params.end ? parseDate(params.end) : defaultEnd;
-
   // Stops chain: every stop after the first starts the day after the
   // previous one ends, so here only the last day is up for choosing.
   const lockStart = params.lockStart === '1';
 
-  const [startDate, setStartDate] = useState(initialStart);
-  const [endDate, setEndDate] = useState(initialEnd);
-  const [pickingEnd, setPickingEnd] = useState(lockStart);
-  useDiscardGuard(useChanged([fmt(startDate), fmt(endDate)]));
-
-
-  const handleDayPress = (day: DateData) => {
-    const d = parseDate(day.dateString);
-    if (lockStart) {
-      if (d < startDate) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        return;
-      }
-      Haptics.selectionAsync();
-      setEndDate(d);
-      return;
-    }
-    Haptics.selectionAsync();
-
-    if (!pickingEnd) {
-      setStartDate(d);
-      setEndDate(d);
-      setPickingEnd(true);
-    } else {
-      if (d < startDate) {
-        setEndDate(startDate);
-        setStartDate(d);
-      } else {
-        setEndDate(d);
-      }
-      setPickingEnd(false);
-    }
-  };
-
-  const markedDates = useMemo(() => {
-    const marks: Record<string, any> = {};
-    const start = fmt(startDate);
-    const end = fmt(endDate);
-
-    if (start === end) {
-      marks[start] = {
-        startingDay: true,
-        endingDay: true,
-        color: RANGE_COLOR,
-        textColor: '#fff',
-      };
-    } else {
-      const cursor = new Date(startDate);
-      const endD = new Date(endDate);
-      while (cursor <= endD) {
-        const key = fmt(cursor);
-        const isStart = key === start;
-        const isEnd = key === end;
-        marks[key] = {
-          startingDay: isStart,
-          endingDay: isEnd,
-          color: isStart || isEnd ? RANGE_COLOR : RANGE_BG,
-          textColor: isStart || isEnd ? '#fff' : '#000',
-        };
-        cursor.setDate(cursor.getDate() + 1);
-      }
-    }
-    return marks;
-  }, [startDate, endDate]);
+  const [start, setStart] = useState(params.start ?? toYmd(new Date()));
+  const [end, setEnd] = useState(params.end ?? addDays(params.start ?? toYmd(new Date()), 7));
+  useDiscardGuard(useChanged([start, end]));
 
   const handleNext = () => {
     router.push({
@@ -118,8 +46,8 @@ export default function AddStopDatesScreen() {
         journeyId: params.journeyId,
         country: params.country,
         city: params.city,
-        start: fmt(startDate),
-        end: fmt(endDate),
+        start,
+        end,
         ...(params.legId && { legId: params.legId }),
         ...(params.transport && { transport: params.transport }),
         ...(params.notes && { notes: params.notes }),
@@ -135,44 +63,18 @@ export default function AddStopDatesScreen() {
           headerRight: () => <HeaderAction onPress={handleNext} label={t('addStop.next')} next />,
         }}
       />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={styles.content}
-      >
-        <StopSummary city={city} country={country} start={startDate} end={endDate} />
-
-        {/* Calendar */}
-        <Calendar
-          current={fmt(startDate)}
-          onDayPress={handleDayPress}
-          markingType="period"
-          markedDates={markedDates}
-          theme={{
-            backgroundColor: 'transparent',
-            calendarBackground: 'transparent',
-            textSectionTitleColor: '#8E8E93',
-            dayTextColor: '#000',
-            todayTextColor: '#000',
-            todayBackgroundColor: 'rgba(0,0,0,0.06)',
-            monthTextColor: '#000',
-            textMonthFontWeight: '700',
-            textDayFontSize: 16,
-            textDayFontWeight: '400',
-            textMonthFontSize: 17,
-            textDayHeaderFontSize: 13,
-            textDisabledColor: '#C7C7CC',
-            arrowColor: '#000',
-          }}
+      <FormScrollView contentContainerStyle={visaFormStyles.content}>
+        <FormHead
+          code={getCountryCode(country)}
+          title={city}
+          sub={countryName(country)}
+          pill={t('comp.daysShort', { n: countDays(parseDate(start), parseDate(end)) })}
         />
-      </ScrollView>
+        <Card>
+          <DateRange start={start} end={end} onChange={(from, to) => { setStart(from); setEnd(to); }} asks={!isEditing} lockStart={lockStart} last />
+        </Card>
+        {lockStart && <Hint>{t('plans.startFollows')}</Hint>}
+      </FormScrollView>
     </>
   );
 }
-
-const styles = StyleSheet.create({
-  content: {
-    padding: 20,
-    gap: 12,
-    paddingBottom: 60,
-  },
-});

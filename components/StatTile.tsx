@@ -1,14 +1,9 @@
 import { Children } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Colors } from '../constants/colors';
 import { Typography } from '../constants/typography';
-import { Dropdown, type DropdownOption } from './Dropdown';
-
-const hasGlass = isLiquidGlassAvailable();
-const Shell = hasGlass ? GlassView : View;
-const glassProps = hasGlass ? { glassEffectStyle: 'regular' as const } : {};
+import { Dropdown, MenuMark, type DropdownOption } from './Dropdown';
 
 /** "250.000 VND": the currency stays beside its amount, a little smaller if need be. From a million on there is no room for both. */
 function isMoney(value: string, unit?: string): boolean {
@@ -27,7 +22,7 @@ function linesFor(value: string, unit?: string): number {
 }
 
 /**
- * One fact in a small glass tile: a grey label, a bold value, an optional
+ * One fact in a small white tile: a grey label, a bold value, an optional
  * unit in grey after it. Three of them in a row sit under the title of the
  * stop and trip sheets and the stay page. `onPress` makes the tile a
  * control and adds a small chevron to say so; `options` makes it a menu
@@ -58,7 +53,7 @@ export function StatTile({
 }) {
   const control = !!onPress || !!options;
   const body = (
-    <Shell {...glassProps} style={[styles.tile, !hasGlass && styles.tileFallback]}>
+    <View style={styles.tile}>
       <Text style={styles.label}>{label}</Text>
       <View style={styles.valueRow}>
         {icon && <Ionicons name={icon} size={16} color={Colors.text} />}
@@ -66,9 +61,9 @@ export function StatTile({
           {value}
           {unit && <Text style={styles.unit}> {unit}</Text>}
         </Text>
-        {control && <Ionicons name="chevron-down" size={12} color={Colors.textTertiary} />}
+        {options ? <MenuMark /> : control && <Ionicons name="chevron-down" size={12} color={Colors.textTertiary} />}
       </View>
-    </Shell>
+    </View>
   );
   if (options && onPick) {
     return (
@@ -105,8 +100,7 @@ const styles = StyleSheet.create({
   // flex: 1 would ask for a height of zero and clip the tile to its padding.
   pressable: { flexGrow: 1 },
   menu: { flexGrow: 1, alignSelf: 'stretch' },
-  tile: { flexGrow: 1, borderRadius: 14, padding: 14, gap: 4, overflow: 'hidden' },
-  tileFallback: { backgroundColor: Colors.surface, borderWidth: 1, borderColor: Colors.border },
+  tile: { flexGrow: 1, borderRadius: 14, borderCurve: 'continuous', padding: 14, gap: 4, overflow: 'hidden', backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.border },
   label: { ...Typography.tileLabel, marginBottom: 2 },
   valueRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   value: { ...Typography.cardValue, flexShrink: 1 },

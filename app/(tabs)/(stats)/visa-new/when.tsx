@@ -7,7 +7,6 @@ import {
   StayChoice,
   describeStaySummary,
   ValidityPicker,
-  VisaSummary,
   addMonths,
   expiryBadge,
   todayStr,
@@ -20,11 +19,12 @@ import { useTranslation } from '../../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../../hooks/useDiscardGuard';
 import { FormScrollView } from '../../../../components/FormScrollView';
 import { FormField } from '../../../../components/FormField';
+import { FormHead } from '../../../../components/FormHead';
 import { HeaderAction } from '../../../../components/HeaderAction';
 
 /** Step 3 of 3: the dates, and a name if you want one. */
 export default function AddVisaWhenScreen() {
-  const { t } = useTranslation();
+  const { t, countryName } = useTranslation();
   const params = useLocalSearchParams<{
     code: string; name: string; kind: string; days: string;
     window: string; suggestedName?: string;
@@ -76,11 +76,7 @@ export default function AddVisaWhenScreen() {
     <>
       <Stack.Screen options={{ title: t('nav.untilWhenValid'), headerRight: () => <HeaderAction onPress={handleSave} label={t('visaForm.addVisa')} busy={saving} /> }} />
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
-        <VisaSummary
-          country={{ name: params.name, code: params.code }}
-          ruleSummary={describeStaySummary(stay, t)}
-          span={expiryBadge(validTo, t)}
-        />
+        <FormHead code={params.code} title={countryName(params.name)} sub={describeStaySummary(stay, t)} pill={expiryBadge(validTo, t)} />
 
         <ValidityPicker
           validFrom={validFrom}

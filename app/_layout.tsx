@@ -137,8 +137,8 @@ function RootNavigator() {
       <Stack.Screen
         name="trip/[id]"
         options={{
-          headerShown: false,
-          presentation: 'formSheet',
+          headerShown: true,
+          presentation: sheetWithHeader,
           sheetGrabberVisible: true,
           contentStyle: { backgroundColor: sheetBackground },
         }}
@@ -156,8 +156,8 @@ function RootNavigator() {
       <Stack.Screen
         name="city/[key]"
         options={{
-          headerShown: false,
-          presentation: 'formSheet',
+          headerShown: true,
+          presentation: sheetWithHeader,
           sheetGrabberVisible: true,
           contentStyle: { backgroundColor: sheetBackground },
         }}

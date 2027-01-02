@@ -113,7 +113,7 @@ export default function ForgotPasswordScreen() {
 
           {/* Form */}
           <Animated.View entering={FadeIn.delay(100).duration(400)} style={styles.formContainer}>
-            <FormCard>
+            <FormCard glass>
               <FormField
                 ref={emailRef}
                 value={email}

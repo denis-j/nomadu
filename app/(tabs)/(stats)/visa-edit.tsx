@@ -11,9 +11,8 @@ import {
   StayChoice,
   StayPicker,
   ValidityPicker,
-  VisaSummary,
   addMonths,
-  stayRuleLabel,
+  describeStaySummary,
   expiryBadge,
   todayStr,
   visaFormStyles,
@@ -33,6 +32,7 @@ import { getCountryName } from '../../../utils/geography';
 import { useTranslation } from '../../../contexts/LanguageContext';
 import { useChanged, useDiscardGuard } from '../../../hooks/useDiscardGuard';
 import { FormScrollView } from '../../../components/FormScrollView';
+import { FormHead } from '../../../components/FormHead';
 import { HeaderAction } from '../../../components/HeaderAction';
 import { FileRow, FileSourceRows } from '../../../components/FileRows';
 import { track } from '../../../lib/analytics';
@@ -276,10 +276,11 @@ export default function EditVisaScreen() {
       />
 
       <FormScrollView contentContainerStyle={visaFormStyles.content}>
-        <VisaSummary
-          country={country}
-          ruleSummary={stay ? stayRuleLabel(label, stay, t) : label.trim() || t('visaForm.visa')}
-          span={expiryBadge(validTo, t)}
+        <FormHead
+          code={country?.code}
+          title={country ? countryName(country.name) : t('visaForm.newVisa')}
+          sub={stay ? describeStaySummary(stay, t) : label.trim() || t('visaForm.visa')}
+          pill={expiryBadge(validTo, t)}
         />
 
         {file && (
